@@ -7,8 +7,8 @@ use crate::{
     widgets::{is_narrow, phase_color, status_dot},
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollStrategy,
+    Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollStrategy,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
     Window,
     component::{
@@ -16,6 +16,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
+        menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         scroll::ScrollableElement as _,
         switch::Switch,
         v_flex,
@@ -352,9 +353,8 @@ impl TunnelList {
         if selected > 1 && is_narrow(window) {
             return footer
                 .child(div().flex_1().child(format!("{selected} selected")))
-                .children(
-                    BatchAction::ALL.map(|action| action.button(self.selected.clone(), &self.store).small()),
-                )
+                .children(switch_buttons(self.selected.clone(), &self.store).map(|button| button.small()))
+                .child(more_button().small().dropdown_menu_with_anchor(Anchor::BottomRight, more_menu))
                 .into_any_element();
         }
 
@@ -387,36 +387,42 @@ impl TunnelList {
                     .tooltip_with_action("Keyboard shortcuts", &ShowShortcuts, None)
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowShortcuts), cx)),
             )
+            .child(
+                Button::new("settings")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Settings)
+                    .accessibility_label("Settings")
+                    .tooltip_with_action("Settings", &OpenSettings, None)
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
+            )
             .into_any_element()
     }
 }
 
-/// What can be done with several tunnels at once.
-#[derive(Clone, Copy)]
-pub enum BatchAction {
-    Connect,
-    Disconnect,
-    Delete,
+/// For several tunnels at once.
+pub fn switch_buttons(names: Vec<SharedString>, store: &Entity<Store>) -> [Button; 2] {
+    let set = |active: bool| {
+        let (names, store) = (names.clone(), store.clone());
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            store.update(cx, |store, cx| store.set_active(names.clone(), active, cx));
+        }
+    };
+    [
+        Button::new("connect").primary().label("Connect").on_click(set(true)),
+        Button::new("disconnect").label("Disconnect").on_click(set(false)),
+    ]
 }
 
-impl BatchAction {
-    pub const ALL: [Self; 3] = [Self::Connect, Self::Disconnect, Self::Delete];
+pub fn more_button() -> Button {
+    Button::new("more").icon(IconName::Ellipsis).accessibility_label("More").tooltip("More")
+}
 
-    pub fn button(self, names: Vec<SharedString>, store: &Entity<Store>) -> Button {
-        let store = store.clone();
-        let set = move |active: bool| {
-            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                store.update(cx, |store, cx| store.set_active(names.clone(), active, cx));
-            }
-        };
-        match self {
-            Self::Connect => Button::new("connect").primary().label("Connect").on_click(set(true)),
-            Self::Disconnect => Button::new("disconnect").label("Disconnect").on_click(set(false)),
-            Self::Delete => Button::new("delete")
-                .label("Delete")
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(DeleteSelected), cx)),
-        }
-    }
+/// What else can be done with the selected tunnels.
+pub fn more_menu(menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>) -> PopupMenu {
+    menu.menu("Hide", Box::new(HideSelected))
+        .separator()
+        .item(PopupMenuItem::new("Delete…").action(Box::new(DeleteSelected)).danger())
 }
 
 impl Render for TunnelList {

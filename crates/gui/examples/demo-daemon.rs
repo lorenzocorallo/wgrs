@@ -10,9 +10,12 @@
 //! waits. Scenarios: `normal`, `empty`, `many` (500 tunnels), `denied` (every call is refused) and
 //! `absent` (the service is not installed).
 //!
+//! The settings and the session bus are the real ones, so close a running wgrs first, and set
+//! `XDG_CONFIG_HOME` to keep your settings as they are.
+//!
 //! Some of the tunnels misbehave: `unresolvable` never connects, `locked` acts as if the password
 //! prompt was dismissed, `shared` is changed by somebody else right after it was opened, and
-//! `old-server` has a file that cannot be used.
+//! `old-server` has a config with a problem: it connects, but cannot be disconnected or deleted.
 
 use async_io::Timer;
 use std::{
@@ -140,6 +143,9 @@ impl Manager {
             .map_err(|error| error.to_string())?;
         if !active {
             pause(400).await;
+            if name == "old-server" {
+                return Err("wg-quick: the interface is busy".into());
+            }
             return self.with(name, |tunnel| tunnel.connected = None).map_err(|error| error.to_string());
         }
         let steps = if name == "unresolvable" { 80 } else { 10 };
@@ -186,7 +192,7 @@ impl Manager {
     }
 
     async fn read_configs(&self, names: Vec<String>) -> Result<Vec<NamedConfig>> {
-        self.authorize(&names)?;
+        self.authorize(&[])?;
         pause(100).await;
         let read = |name: String| {
             let config = self.with(&name, |tunnel| {
@@ -252,9 +258,14 @@ impl Manager {
     ) -> Result<Vec<Outcome>> {
         self.authorize(&names)?;
         pause(500).await;
-        self.tunnels.lock().unwrap().retain(|tunnel| !names.contains(&tunnel.name));
+        let stays = |name: &str| name == "old-server";
+        self.tunnels.lock().unwrap().retain(|tunnel| stays(&tunnel.name) || !names.contains(&tunnel.name));
         emitter.tunnels_changed().await?;
-        Ok(names.into_iter().map(|name| Outcome { name, error: String::new() }).collect())
+        let outcome = |name: String| {
+            let error = if stays(&name) { "wg-quick: the interface is busy" } else { "" };
+            Outcome { name, error: error.into() }
+        };
+        Ok(names.into_iter().map(outcome).collect())
     }
 
     async fn set_autostart(

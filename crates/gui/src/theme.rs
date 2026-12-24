@@ -1,7 +1,7 @@
 //! Colours, fonts, icons and the few toolkit defaults that differ from ours.
 
 use gpui_kit::{
-    Anchor, App, AssetSource, SharedString, Window,
+    Anchor, App, AssetSource, SharedString, Window, WindowAppearance,
     assets::{Assets, icon_assets},
     base::input::CursorBlink,
     component::{Theme, ThemeConfig, ThemeMode, ThemeSet},
@@ -10,7 +10,7 @@ use gpui_kit::{
 use std::{borrow::Cow, process::Command, rc::Rc, thread};
 use wgrs_common::settings;
 
-icon_assets!(MoreIcons, [Trash, Keyboard]);
+icon_assets!(MoreIcons, [Keyboard]);
 
 /// The icons that the toolkit's components need, and the few others that we use.
 pub struct Icons;
@@ -63,18 +63,22 @@ pub fn install(choice: settings::Theme, fonts: Fonts, cx: &mut App) {
             theme.light_theme = config;
         }
     }
-    let mode = match choice {
-        settings::Theme::Dark => ThemeMode::Dark,
-        settings::Theme::Light => ThemeMode::Light,
-        settings::Theme::System => cx.window_appearance().into(),
-    };
-    Theme::change(mode, None, cx);
+    Theme::change(mode(choice, cx.window_appearance()), None, cx);
     Theme::update(cx, |theme| {
         // A blinking caret would wake the GPU twice a second for as long as a field has focus.
         theme.cursor_blink = CursorBlink::steady();
-        // Out of the way of the buttons, which are at the top.
+        // Out of the way of the buttons, which are at the top or, on pages, in a bar at the bottom.
         theme.notification.placement = Anchor::BottomRight;
+        theme.notification.margins.bottom = px(64.);
     });
+}
+
+fn mode(choice: settings::Theme, system: WindowAppearance) -> ThemeMode {
+    match choice {
+        settings::Theme::Dark => ThemeMode::Dark,
+        settings::Theme::Light => ThemeMode::Light,
+        settings::Theme::System => system.into(),
+    }
 }
 
 /// Keeps messages inside a narrow window, and lets them cover no more than about half of a low one.
@@ -92,8 +96,11 @@ pub fn fit(window: &Window, cx: &mut App) {
     }
 }
 
-/// Follows the desktop when the user chose that.
-pub fn follow_system(window: &mut Window, cx: &mut App) {
-    window.observe_window_appearance(|window, cx| Theme::sync_system_appearance(Some(window), cx)).detach();
-    Theme::sync_system_appearance(Some(window), cx);
+/// Changes to what the user or, if they chose that, the desktop wants.
+pub fn update(choice: settings::Theme, window: &mut Window, cx: &mut App) {
+    // The window knows better than the application, at least on Linux.
+    let mode = mode(choice, window.appearance());
+    if Theme::global(cx).mode != mode {
+        Theme::change(mode, Some(window), cx);
+    }
 }

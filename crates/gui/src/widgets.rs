@@ -2,9 +2,13 @@
 
 use crate::state::Phase;
 use gpui_kit::{
-    AnyElement, App, Div, FontFeatures, Hsla, IntoElement, ParentElement as _, Pixels, SharedString,
-    Styled as _, Window,
-    component::{ActiveTheme as _, Icon, IconName, StyledExt as _, h_flex, v_flex},
+    AnyElement, App, Div, ElementId, FontFeatures, Hsla, IntoElement, ParentElement as _, Pixels,
+    SharedString, Styled as _, Window,
+    component::{
+        ActiveTheme as _, Icon, IconName, StyledExt as _,
+        button::{Toggle, ToggleGroup, ToggleVariants as _},
+        h_flex, v_flex,
+    },
     div,
     prelude::FluentBuilder as _,
     px,
@@ -103,4 +107,27 @@ pub fn message_page(
                 .child(text.into()),
         )
         .children(action.map(|action| div().mt_3().child(action)))
+}
+
+/// One of a few options, side by side.
+pub fn segmented<const N: usize>(
+    id: impl Into<ElementId>,
+    options: [&'static str; N],
+    selected: Option<usize>,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> ToggleGroup {
+    let options = options.into_iter().enumerate();
+    ToggleGroup::new(id)
+        .segmented()
+        .single()
+        .outline()
+        .children(
+            options.map(|(index, label)| Toggle::new(index).label(label).checked(selected == Some(index))),
+        )
+        // Clicking the selected one again would clear the group, which is not an option here.
+        .on_click(move |checked, window, cx| {
+            if let Some(index) = checked.iter().position(|checked| *checked) {
+                on_select(index, window, cx);
+            }
+        })
 }

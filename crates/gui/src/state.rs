@@ -6,15 +6,11 @@
 use crate::{
     backend::{Backend, Failure},
     format,
+    preferences::Preferences,
 };
 use futures::{StreamExt as _, channel::mpsc};
-use gpui_kit::{Context, EventEmitter, SharedString, Task};
-use std::{
-    collections::{BTreeSet, HashMap},
-    mem,
-    rc::Rc,
-    thread,
-};
+use gpui_kit::{Context, Entity, EventEmitter, SharedString, Subscription, Task};
+use std::{collections::HashMap, mem, rc::Rc, thread};
 use wgrs_common::{
     dbus::{Outcome, TunnelInfo},
     links::LinkWatcher,
@@ -82,6 +78,7 @@ pub enum Status {
 }
 
 /// Something the user has to hear about.
+#[derive(Clone)]
 pub struct Notice {
     pub title: SharedString,
     pub text: SharedString,
@@ -112,10 +109,11 @@ struct Pending {
 pub struct Store {
     pub backend: Backend,
     pub status: Status,
-    tunnels: Vec<Rc<Tunnel>>,
-    /// Not shown, but their names are taken.
-    hidden: BTreeSet<String>,
-    hidden_existing: BTreeSet<String>,
+    /// Sorted by name.
+    all: Vec<Rc<Tunnel>>,
+    /// Those that the user did not hide.
+    shown: Vec<Rc<Tunnel>>,
+    preferences: Entity<Preferences>,
     /// The old and the new name of the tunnel that the editor is saving. The daemon tells about the
     /// change before it answers, and the selection has to follow.
     pub renaming: Option<(SharedString, SharedString)>,
@@ -129,18 +127,23 @@ pub struct Store {
     stale: bool,
     changes: Option<Task<()>>,
     _links: Task<()>,
+    _preferences: Subscription,
 }
 
 impl EventEmitter<Notice> for Store {}
 
 impl Store {
-    pub fn new(hidden: BTreeSet<String>, cx: &mut Context<Self>) -> Self {
+    pub fn new(preferences: Entity<Preferences>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.observe(&preferences, |this, _, cx| {
+            this.update_shown(cx);
+            cx.notify();
+        });
         let mut this = Self {
             backend: Backend::default(),
             status: Status::Loading,
-            tunnels: Vec::new(),
-            hidden,
-            hidden_existing: BTreeSet::new(),
+            all: Vec::new(),
+            shown: Vec::new(),
+            preferences,
             renaming: None,
             pending: HashMap::new(),
             autostart: HashMap::new(),
@@ -150,6 +153,7 @@ impl Store {
             stale: false,
             changes: None,
             _links: watch_links(cx),
+            _preferences: subscription,
         };
         this.refresh(cx);
         this
@@ -157,16 +161,29 @@ impl Store {
 
     /// Sorted by name, without the hidden ones.
     pub fn tunnels(&self) -> &[Rc<Tunnel>] {
-        &self.tunnels
+        &self.shown
     }
 
+    /// Sorted by name, with the hidden ones.
+    pub fn all(&self) -> &[Rc<Tunnel>] {
+        &self.all
+    }
+
+    /// One that is not hidden.
     pub fn get(&self, name: &str) -> Option<&Rc<Tunnel>> {
-        self.tunnels.iter().find(|tunnel| tunnel.name == name)
+        self.shown.iter().find(|tunnel| tunnel.name == name)
     }
 
-    /// Whether a tunnel has this name, and if so, whether it is hidden.
-    pub fn taken(&self, name: &str) -> Option<bool> {
-        self.get(name).map(|_| false).or_else(|| self.hidden_existing.contains(name).then_some(true))
+    /// The tunnel that has this name, hidden or not.
+    pub fn owner(&self, name: &str) -> Option<&Rc<Tunnel>> {
+        self.all.iter().find(|tunnel| tunnel.name == name)
+    }
+
+    /// To be called when `all` or the hidden names changed.
+    pub fn update_shown(&mut self, cx: &mut Context<Self>) {
+        let hidden = &self.preferences.read(cx).get().hidden;
+        let shown = self.all.iter().filter(|tunnel| !hidden.contains(tunnel.name.as_str()));
+        self.shown = shown.cloned().collect();
     }
 
     pub fn phase(&self, tunnel: &Tunnel) -> Phase {
@@ -192,7 +209,7 @@ impl Store {
     }
 
     pub fn connected(&self) -> Vec<SharedString> {
-        self.tunnels.iter().filter(|tunnel| tunnel.info.active).map(|tunnel| tunnel.name.clone()).collect()
+        self.shown.iter().filter(|tunnel| tunnel.info.active).map(|tunnel| tunnel.name.clone()).collect()
     }
 
     pub fn is_listing(&self) -> bool {
@@ -262,28 +279,25 @@ impl Store {
                 return;
             }
         };
-        let (hidden, shown): (Vec<_>, Vec<_>) =
-            infos.into_iter().partition(|info| self.hidden.contains(&info.name));
-        self.hidden_existing = hidden.into_iter().map(|info| info.name).collect();
-
         let mut known: HashMap<_, _> =
-            self.tunnels.iter().map(|tunnel| (tunnel.name.clone(), tunnel.clone())).collect();
-        let tunnels: Vec<_> = shown
+            self.all.iter().map(|tunnel| (tunnel.name.clone(), tunnel.clone())).collect();
+        let tunnels: Vec<_> = infos
             .into_iter()
             .map(|info| match known.remove(info.name.as_str()) {
                 Some(tunnel) if tunnel.info == info => tunnel,
                 _ => Rc::new(Tunnel::new(info)),
             })
             .collect();
-        let unchanged = tunnels.len() == self.tunnels.len()
-            && tunnels.iter().zip(&self.tunnels).all(|(new, old)| Rc::ptr_eq(new, old));
+        let unchanged = tunnels.len() == self.all.len()
+            && tunnels.iter().zip(&self.all).all(|(new, old)| Rc::ptr_eq(new, old));
         if was_ready && unchanged {
             return;
         }
-        self.tunnels = tunnels;
+        self.all = tunnels;
+        self.update_shown(cx);
         self.status = Status::Ready;
-        let Self { failures, tunnels, .. } = self;
-        failures.retain(|name, _| tunnels.iter().any(|tunnel| tunnel.name == *name && !tunnel.info.active));
+        let Self { failures, all, .. } = self;
+        failures.retain(|name, _| all.iter().any(|tunnel| tunnel.name == *name && !tunnel.info.active));
         cx.notify();
     }
 
@@ -316,7 +330,7 @@ impl Store {
         let request: Vec<String> = names.iter().map(|name| name.to_string()).collect();
         let call = self.backend.call(cx, async move |manager| manager.delete_tunnels(&request).await);
         self.finish(id, "delete", names, call, cx, |this, name| {
-            this.tunnels.retain(|tunnel| tunnel.name != *name);
+            this.all.retain(|tunnel| tunnel.name != *name);
         });
     }
 
@@ -370,6 +384,7 @@ impl Store {
                                 _ => apply(this, name),
                             }
                         }
+                        this.update_shown(cx);
                         if let Some(notice) = failed_notice(doing, &failed, current.len()) {
                             cx.emit(notice);
                         }
@@ -404,7 +419,10 @@ impl Store {
             this.update(cx, |this, cx| {
                 this.autostart.remove(&name);
                 match result {
-                    Ok(()) => this.edit(&name, |info| info.autostart = enabled),
+                    Ok(()) => {
+                        this.edit(&name, |info| info.autostart = enabled);
+                        this.update_shown(cx);
+                    }
                     Err(failure) => {
                         cx.emit(Notice::new(format!("Could not change {name}"), &failure));
                     }
@@ -416,8 +434,9 @@ impl Store {
         .detach();
     }
 
+    /// Needs [`Self::update_shown`] afterwards.
     fn edit(&mut self, name: &str, change: impl FnOnce(&mut TunnelInfo)) {
-        if let Some(tunnel) = self.tunnels.iter_mut().find(|tunnel| tunnel.name == name) {
+        if let Some(tunnel) = self.all.iter_mut().find(|tunnel| tunnel.name == name) {
             let mut info = tunnel.info.clone();
             change(&mut info);
             *tunnel = Rc::new(Tunnel::new(info));

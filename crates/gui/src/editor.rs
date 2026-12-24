@@ -170,7 +170,7 @@ impl Editor {
         let (name, content, message) = match &stored {
             Some(stored) => (stored.name.clone(), stored.text.clone(), None),
             None => {
-                let name = (0..).map(|n| format!("wg{n}")).find(|name| store.read(cx).taken(name).is_none());
+                let name = (0..).map(|n| format!("wg{n}")).find(|name| store.read(cx).owner(name).is_none());
                 let name = name.unwrap_or_default().into();
                 match wgrs_core::SecretKey::generate() {
                     Ok(key) => (name, config::template(&key), None),
@@ -245,12 +245,12 @@ impl Editor {
     fn check_name(&mut self, cx: &mut Context<Self>) {
         let name = self.name.read(cx).value();
         let is_own = self.stored_name().is_some_and(|stored| *stored == name);
-        let taken = if is_own { None } else { self.store.read(cx).taken(&name) };
-        self.name_error = match (TunnelName::new(&name), taken) {
-            (Err(error), _) => Some(format::sentence(&error.to_string()).into()),
-            (Ok(_), Some(true)) => Some("A hidden tunnel already has this name.".into()),
-            (Ok(_), Some(false)) => Some("A tunnel with this name already exists.".into()),
-            (Ok(_), None) => None,
+        let store = self.store.read(cx);
+        self.name_error = match TunnelName::new(&name) {
+            Err(error) => Some(format::sentence(&error.to_string()).into()),
+            Ok(_) if is_own || store.owner(&name).is_none() => None,
+            Ok(_) if store.get(&name).is_none() => Some("A hidden tunnel already has this name.".into()),
+            Ok(_) => Some("A tunnel with this name already exists.".into()),
         };
         cx.notify();
     }

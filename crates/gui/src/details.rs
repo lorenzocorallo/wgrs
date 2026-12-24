@@ -5,7 +5,7 @@ use crate::{
     actions::*,
     backend::{Failure, READ_TIMEOUT, within},
     format,
-    list::BatchAction,
+    list::{more_button, more_menu, switch_buttons},
     state::{Phase, Store, Tunnel},
     traffic::Traffic,
     widgets::{Tone, banner, content_width, is_narrow, message_page, phase_color, status_dot},
@@ -15,14 +15,15 @@ use futures::{
     future::{Either, select},
 };
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ListAlignment, ListState, ParentElement as _, Pixels, Render, SharedString, Styled as _,
-    Subscription, Task, Window,
+    Anchor, AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, Pixels, Render,
+    SharedString, Styled as _, Subscription, Task, Window,
     component::{
         ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         clipboard::Clipboard,
         h_flex,
+        menu::DropdownMenu as _,
         scroll::ScrollableElement as _,
         switch::Switch,
         v_flex,
@@ -77,7 +78,8 @@ pub struct Details {
     list: ListState,
     /// The connect button, which is where the keyboard focus enters.
     focus: FocusHandle,
-    _subscriptions: [Subscription; 2],
+    _store: Subscription,
+    _visibility: Option<Subscription>,
 }
 
 impl EventEmitter<DetailsEvent> for Details {}
@@ -89,12 +91,10 @@ impl Focusable for Details {
 }
 
 impl Details {
-    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let subscriptions = [
-            cx.observe(&store, |this, _, cx| this.update(cx)),
-            cx.observe_window_visibility(window, |this, _, window, cx| this.count(window, cx)),
-        ];
+    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
         Self {
+            _store: cx.observe(&store, |this, _, cx| this.update(cx)),
+            _visibility: None,
             store,
             names: Vec::new(),
             shown: Vec::new(),
@@ -105,8 +105,16 @@ impl Details {
             drawn: false,
             list: ListState::new(0, ListAlignment::Top, px(200.)),
             focus: cx.focus_handle().tab_stop(true),
-            _subscriptions: subscriptions,
         }
+    }
+
+    /// Listens to a window that this view is new in.
+    pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on_change =
+            |this: &mut Self, _, window: &mut Window, cx: &mut Context<Self>| this.count(window, cx);
+        self._visibility = Some(cx.observe_window_visibility(window, on_change));
+        // It waits for the frames of the last window.
+        self.counting = None;
     }
 
     pub fn show(&mut self, names: Vec<SharedString>, cx: &mut Context<Self>) {
@@ -304,12 +312,7 @@ impl Details {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DetailsEvent::Edit))),
                     )
                     .child(
-                        Button::new("delete")
-                            .icon(gpui_kit::assets::IconName::Trash)
-                            .disabled(busy)
-                            .accessibility_label("Delete")
-                            .tooltip_with_action("Delete", &DeleteSelected, None)
-                            .on_click(|_, window, cx| window.dispatch_action(Box::new(DeleteSelected), cx)),
+                        more_button().disabled(busy).dropdown_menu_with_anchor(Anchor::TopRight, more_menu),
                     ),
             )
     }
@@ -499,7 +502,8 @@ impl Details {
         };
         let actions = h_flex()
             .gap_2()
-            .children(BatchAction::ALL.map(|action| action.button(self.names.clone(), &self.store)));
+            .children(switch_buttons(self.names.clone(), &self.store))
+            .child(more_button().dropdown_menu_with_anchor(Anchor::TopRight, more_menu));
         let title = format!("{} tunnels selected", self.shown.len());
         message_page(IconName::Network, title, text, Some(actions.into_any_element()), cx)
     }

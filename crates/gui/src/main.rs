@@ -8,22 +8,28 @@ mod editor;
 mod format;
 mod held_key;
 mod list;
+mod page;
+mod preferences;
 mod selection;
+mod settings;
 mod shell;
 mod state;
 mod syntax;
 mod theme;
 mod traffic;
+mod tray;
 mod widgets;
 
 use gpui_kit::{AppContext as _, WindowDecorations, WindowOptions, px, size};
+use preferences::Preferences;
+use shell::Shell;
 use std::{
     env,
     os::unix::net::UnixStream,
     path::PathBuf,
     process::{self, ExitCode},
 };
-use wgrs_common::settings::{self, Settings};
+use wgrs_common::{APP_ID, settings::Settings};
 
 fn main() -> ExitCode {
     if let Err(error) = find_display() {
@@ -41,17 +47,15 @@ fn main() -> ExitCode {
 
         let options = WindowOptions {
             titlebar: None,
-            app_id: Some(wgrs_common::APP_ID.into()),
+            app_id: Some(APP_ID.into()),
             window_decorations: Some(WindowDecorations::Server),
             window_min_size: Some(size(px(320.), px(280.))),
             ..Default::default()
         };
         let window = gpui_kit::open_window(options, cx, move |window, cx| {
             window.set_window_title("wgrs");
-            if settings.theme == settings::Theme::System {
-                theme::follow_system(window, cx);
-            }
-            cx.new(|cx| shell::Shell::new(settings.hidden, window, cx))
+            let preferences = cx.new(|cx| Preferences::new(settings, cx));
+            cx.new(|cx| Shell::new(preferences, window, cx))
         });
         cx.spawn(async move |_| {
             if let Err(error) = window.await {

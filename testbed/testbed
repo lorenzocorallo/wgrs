@@ -17,8 +17,9 @@ Usage: testbed/testbed COMMAND
   guest CMD...   run a command as \`guest\`: not in wheel, no local session
   copy SRC DST   copy a file or directory into the machine
 
-The machine is a container named "$name" with its own network namespace. It gets no access to
-host files, host devices or the host network. Passwords equal the user names.
+The machine is a container named "$name" with its own network namespace. No host files or devices are
+mounted, but it runs with SYS_ADMIN and shares the kernel, so only run trusted code in it.
+Passwords equal the user names.
 EOF
 }
 
@@ -36,7 +37,9 @@ case ${1:-help} in
       --cap-add SYS_ADMIN --cap-add NET_ADMIN --tmpfs /run --tmpfs /tmp \
       --sysctl net.ipv4.conf.all.src_valid_mark=1 --sysctl net.ipv6.conf.all.disable_ipv6=0 \
       wgrs-testbed >/dev/null
-    docker exec "$name" sh -c 'until systemctl is-system-running --wait >/dev/null 2>&1; do sleep 0.2; done'
+    docker exec "$name" sh -c 'until systemctl is-system-running --wait 2>&1 | grep -qE "running|degraded"; do sleep 0.2; done'
+    # Let openresolv take over the file that the container runtime wrote, or `DNS =` fails.
+    docker exec "$name" resolvconf -u
     # What a display manager does: a session on seat0, which polkit then treats as active and local.
     docker exec "$name" systemd-run --quiet --unit=seat-session -p PAMName=login -p User=tester \
       -p Environment="XDG_SEAT=seat0 XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user" sleep infinity

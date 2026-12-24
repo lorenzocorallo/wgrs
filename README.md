@@ -2,4 +2,11 @@
 
 # wgrs
 
-Created in [T3 Code](https://t3.codes).
+A fast WireGuard client for Linux desktops, built with Rust and [GPUI](https://gpui.rs) for Wayland
+compositors such as Hyprland.
+
+> Under construction. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
+
+## License
+
+[GPL-3.0-only](LICENSE)

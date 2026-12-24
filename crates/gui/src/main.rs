@@ -3,6 +3,7 @@
 mod actions;
 mod backend;
 mod cli;
+mod commands;
 mod config_text;
 mod details;
 mod editor;

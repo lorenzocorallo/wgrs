@@ -3,6 +3,7 @@
 
 use crate::{
     backend::Failure,
+    commands::Commands,
     format,
     page::{self, NO_DIALOG, PageEvent, column, footer, page},
     state::Store,
@@ -48,7 +49,7 @@ struct Row {
     /// The file is not called like the tunnel that it asks for.
     renamed: bool,
     summary: SharedString,
-    has_hooks: bool,
+    commands: Commands,
     /// Why it cannot be imported.
     problem: Option<SharedString>,
     /// Why importing it failed.
@@ -74,7 +75,7 @@ impl Row {
             checked: problem.is_none(),
             renamed: file != format!("{}.conf", tunnel.wanted),
             summary: summary.join(" · ").into(),
-            has_hooks: !interface.hooks.is_empty(),
+            commands: Commands::new(&interface.hooks),
             problem,
             failure: None,
             postponed: false,
@@ -657,13 +658,13 @@ impl Importer {
     fn row(&self, row: usize, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let tunnel = &self.found.tunnels[row];
-        let Row { checked, renamed, summary, has_hooks, problem, failure, .. } = &self.rows[row];
+        let Row { checked, renamed, summary, commands, problem, failure, .. } = &self.rows[row];
         let name = &self.names[row];
         let wanted = tunnel.wanted.clone();
         let taken = problem.is_none() && self.is_taken(row, cx);
         let replaced = taken && self.replace.contains(&wanted);
         let note = |text: SharedString| div().text_sm().text_color(theme.muted_foreground).child(text);
-        let warning = |text: SharedString, color| div().text_sm().text_color(color).child(text);
+        let error = |text: SharedString| div().text_sm().text_color(theme.danger).child(text);
 
         let source: Option<SharedString> = if *renamed || tunnel.file.contains('/') {
             Some(format!("From “{}”", tunnel.file).into())
@@ -730,11 +731,10 @@ impl Importer {
                             "It is connected. The new config is used from the next connection.".into(),
                         ))
                     })
-                    .when(*has_hooks && problem.is_none(), |details| {
-                        let text = "Has commands that run as root. This needs an administrator password.";
-                        details.child(warning(text.into(), theme.warning))
+                    .when(!commands.is_empty() && problem.is_none(), |details| {
+                        details.child(commands.view(cx))
                     })
-                    .children(problem.clone().or(failure.clone()).map(|text| warning(text, theme.danger))),
+                    .children(problem.clone().or(failure.clone()).map(error)),
             )
     }
 
@@ -765,7 +765,9 @@ impl Importer {
     fn messages(&self, cx: &mut Context<Self>) -> Div {
         let failure = self.failure.as_ref().map(|failure| match failure {
             Failure::NotAuthorized(reason) => {
-                let hint = if self.checked().any(|row| self.rows[row].has_hooks) {
+                let checked =
+                    |harmless| self.checked().any(|row| self.rows[row].commands.is_empty() == harmless);
+                let hint = if checked(true) && checked(false) {
                     " Uncheck the tunnels with commands to import the others."
                 } else {
                     ""

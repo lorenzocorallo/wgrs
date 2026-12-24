@@ -2,13 +2,16 @@
 
 mod actions;
 mod backend;
+mod config_text;
 mod details;
+mod editor;
 mod format;
 mod held_key;
 mod list;
 mod selection;
 mod shell;
 mod state;
+mod syntax;
 mod theme;
 mod traffic;
 mod widgets;

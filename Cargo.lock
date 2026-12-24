@@ -8749,10 +8749,12 @@ dependencies = [
  "blocking",
  "futures",
  "gpui-kit",
+ "lsp-types",
  "serde_json",
  "wgrs-common",
  "wgrs-core",
  "zbus 5.19.0",
+ "zeroize",
 ]
 
 [[package]]

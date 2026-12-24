@@ -18,13 +18,15 @@ anyhow.workspace = true
 blocking = ">=1.6, <1.7"
 futures.workspace = true
 gpui-kit.workspace = true
+lsp-types.workspace = true
 serde_json.workspace = true
 wgrs-common.workspace = true
+wgrs-core.workspace = true
 zbus.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 async-io.workspace = true
-wgrs-core.workspace = true
 
 [lints]
 workspace = true

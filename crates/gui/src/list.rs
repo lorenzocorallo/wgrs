@@ -29,7 +29,7 @@ use std::{collections::HashSet, ops::Range, rc::Rc};
 pub enum ListEvent {
     /// The selection changed: because the user chose something, or because a tunnel is gone or
     /// there was no selection yet.
-    Selected,
+    Selected { by_user: bool },
     /// The selection should be shown if the window is small.
     Clicked,
     /// The same, and the keyboard focus should go there.
@@ -62,7 +62,7 @@ impl TunnelList {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
         let subscriptions = [
-            cx.observe(&store, |this, _, cx| this.update_rows(cx)),
+            cx.observe(&store, |this, _, cx| this.update_rows(false, cx)),
             cx.subscribe_in(&filter, window, Self::on_filter),
         ];
         Self {
@@ -84,6 +84,30 @@ impl TunnelList {
         &self.selected
     }
 
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    /// Shows these tunnels, also if the filter does not.
+    pub fn select(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
+        self.selection = selection;
+        let store = self.store.read(cx);
+        let filtered_out =
+            |name: &SharedString| store.get(name).is_some_and(|tunnel| !self.matches(tunnel, cx));
+        if self.selection.names().iter().any(filtered_out) {
+            self.filter.update(cx, |filter, cx| filter.set_value("", window, cx));
+        }
+        self.update_rows(true, cx);
+    }
+
+    /// Selects what the content shows again, after a click that led nowhere.
+    pub fn restore(&mut self, names: &[SharedString], cx: &mut Context<Self>) {
+        self.selection = Selection::default();
+        self.selection.select_all(names);
+        self.selected = names.to_vec();
+        cx.notify();
+    }
+
     pub fn focus_filter(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.filter.update(cx, |filter, cx| {
             filter.focus(window, cx);
@@ -91,16 +115,28 @@ impl TunnelList {
         });
     }
 
-    fn update_rows(&mut self, cx: &mut Context<Self>) {
+    fn matches(&self, tunnel: &Tunnel, cx: &App) -> bool {
+        tunnel.search.contains(&self.filter.read(cx).value().trim().to_lowercase())
+    }
+
+    fn update_rows(&mut self, by_user: bool, cx: &mut Context<Self>) {
         let query = self.filter.read(cx).value().trim().to_lowercase();
         let store = self.store.read(cx);
         self.rows = store.tunnels().iter().filter(|tunnel| tunnel.search.contains(&query)).cloned().collect();
         self.names = self.rows.iter().map(|tunnel| tunnel.name.clone()).collect();
-        self.settle(cx);
+
+        if let Some((old, new)) = &store.renaming
+            && self.selection.contains(old)
+            && store.get(old).is_none()
+            && store.get(new).is_some()
+        {
+            self.selection = Selection::only(new.clone());
+        }
+        self.settle(by_user, cx);
     }
 
     /// Keeps the selection to the rows, and tells about it.
-    fn settle(&mut self, cx: &mut Context<Self>) {
+    fn settle(&mut self, by_user: bool, cx: &mut Context<Self>) {
         let visible: HashSet<_> = self.names.iter().map(SharedString::as_str).collect();
         self.selection.retain(|name| visible.contains(name));
         if self.selection.names().is_empty() {
@@ -111,10 +147,10 @@ impl TunnelList {
         }
         let selected: Vec<_> =
             self.names.iter().filter(|name| self.selection.contains(name)).cloned().collect();
-        if self.selected != selected {
+        if by_user || self.selected != selected {
             self.selected = selected;
             self.reveal_cursor();
-            cx.emit(ListEvent::Selected);
+            cx.emit(ListEvent::Selected { by_user });
         }
         cx.notify();
     }
@@ -128,7 +164,7 @@ impl TunnelList {
     ) {
         match event {
             InputEvent::Change => {
-                self.update_rows(cx);
+                self.update_rows(false, cx);
                 self.reveal_cursor();
             }
             InputEvent::PressEnter { .. } if !self.rows.is_empty() => self.focus.focus(window, cx),
@@ -138,7 +174,7 @@ impl TunnelList {
 
     fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.filter.update(cx, |filter, cx| filter.set_value("", window, cx));
-        self.update_rows(cx);
+        self.update_rows(false, cx);
         self.reveal_cursor();
         self.focus.focus(window, cx);
     }
@@ -152,7 +188,7 @@ impl TunnelList {
 
     fn step(&mut self, by: isize, extend: bool, cx: &mut Context<Self>) {
         if self.selection.step(by, extend, &self.names) {
-            self.settle(cx);
+            self.settle(true, cx);
         }
     }
 
@@ -167,7 +203,7 @@ impl TunnelList {
             self.selection = Selection::only(name);
             cx.emit(ListEvent::Clicked);
         }
-        self.settle(cx);
+        self.settle(true, cx);
     }
 
     /// Connects everything that is selected, or disconnects it if all of it is on already.
@@ -419,7 +455,7 @@ impl Render for TunnelList {
                     .on_action(cx.listener(|this, _: &SelectLast, _, cx| this.step(isize::MAX, false, cx)))
                     .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
                         this.selection.select_all(&this.names);
-                        this.settle(cx);
+                        this.settle(true, cx);
                     }))
                     .on_action(cx.listener(|this, _: &Back, window, cx| {
                         if this.filter.read(cx).value().is_empty() {

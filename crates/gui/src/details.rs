@@ -12,9 +12,9 @@ use crate::{
 };
 use futures::channel::oneshot;
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ListAlignment, ListState, ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription,
-    Task, Window,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, ListAlignment, ListState, ParentElement as _, Pixels, Render, SharedString, Styled as _,
+    Subscription, Task, Window,
     component::{
         ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -41,6 +41,10 @@ const SECTIONS: usize = 2;
 /// A peer can have thousands of ranges. Nobody reads them here.
 const MAX_RANGES: usize = 48;
 
+pub enum DetailsEvent {
+    Edit,
+}
+
 /// Everything about a tunnel that this view shows, to tell whether it has to change.
 struct Shown {
     tunnel: Rc<Tunnel>,
@@ -60,6 +64,8 @@ pub struct Details {
     store: Entity<Store>,
     names: Vec<SharedString>,
     shown: Vec<Shown>,
+    /// The config is being fetched for the editor.
+    pub opening: bool,
     traffic: Option<Traffic>,
     traffic_failure: Option<Failure>,
     counting: Option<Task<()>>,
@@ -70,6 +76,8 @@ pub struct Details {
     focus: FocusHandle,
     _subscriptions: [Subscription; 2],
 }
+
+impl EventEmitter<DetailsEvent> for Details {}
 
 impl Focusable for Details {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -87,6 +95,7 @@ impl Details {
             store,
             names: Vec::new(),
             shown: Vec::new(),
+            opening: false,
             traffic: None,
             traffic_failure: None,
             counting: None,
@@ -106,6 +115,10 @@ impl Details {
             self.list.reset(0);
             self.update(cx);
         }
+    }
+
+    pub fn names(&self) -> &[SharedString] {
+        &self.names
     }
 
     pub fn shows_only(&self, name: &str) -> bool {
@@ -228,6 +241,7 @@ impl Details {
                     store.update(cx, |store, cx| store.set_active([name.clone()], !phase.is_on(), cx))
                 }
             });
+        let busy = self.opening || phase == Phase::Deleting;
 
         h_flex()
             .flex_none()
@@ -263,14 +277,25 @@ impl Details {
                     ),
             )
             .child(
-                h_flex().flex_none().gap_2().child(connect).child(
-                    Button::new("delete")
-                        .icon(gpui_kit::assets::IconName::Trash)
-                        .disabled(phase == Phase::Deleting)
-                        .accessibility_label("Delete")
-                        .tooltip_with_action("Delete", &DeleteSelected, None)
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(DeleteSelected), cx)),
-                ),
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .child(connect)
+                    .child(
+                        Button::new("edit")
+                            .label(if self.opening { "Opening…" } else { "Edit" })
+                            .disabled(busy)
+                            .tooltip_with_action("Edit the config", &EditTunnel, None)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DetailsEvent::Edit))),
+                    )
+                    .child(
+                        Button::new("delete")
+                            .icon(gpui_kit::assets::IconName::Trash)
+                            .disabled(busy)
+                            .accessibility_label("Delete")
+                            .tooltip_with_action("Delete", &DeleteSelected, None)
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(DeleteSelected), cx)),
+                    ),
             )
     }
 
@@ -295,8 +320,15 @@ impl Details {
 
     fn banners(&self, only: &Shown, cx: &mut Context<Self>) -> Vec<Div> {
         let info = &only.tunnel.info;
-        let problem = (!info.problem.is_empty())
-            .then(|| banner(Tone::Warning, format::sentence(&info.problem), None, cx));
+        let problem = (!info.problem.is_empty()).then(|| {
+            let edit = Button::new("fix")
+                .outline()
+                .small()
+                .label("Edit")
+                .disabled(self.opening)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(DetailsEvent::Edit)));
+            banner(Tone::Warning, format::sentence(&info.problem), Some(edit.into_any_element()), cx)
+        });
         let failure = only.failure.clone().map(|failure| {
             let text = v_flex()
                 .child(div().font_medium().child("Could not connect"))

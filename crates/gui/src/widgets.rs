@@ -2,12 +2,14 @@
 
 use crate::state::Phase;
 use gpui_kit::{
-    AnyElement, App, Div, Hsla, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, Window,
+    AnyElement, App, Div, FontFeatures, Hsla, IntoElement, ParentElement as _, Pixels, SharedString,
+    Styled as _, Window,
     component::{ActiveTheme as _, Icon, IconName, StyledExt as _, h_flex, v_flex},
     div,
     prelude::FluentBuilder as _,
     px,
 };
+use std::sync::{Arc, LazyLock};
 
 pub const LIST_WIDTH: Pixels = px(288.);
 
@@ -41,6 +43,7 @@ pub fn status_dot(phase: Phase, cx: &App) -> Div {
 
 #[derive(Clone, Copy)]
 pub enum Tone {
+    Neutral,
     Warning,
     Error,
 }
@@ -49,6 +52,7 @@ pub enum Tone {
 pub fn banner(tone: Tone, text: impl IntoElement, action: Option<AnyElement>, cx: &App) -> Div {
     let theme = cx.theme();
     let (icon, color) = match tone {
+        Tone::Neutral => (IconName::Info, theme.muted_foreground),
         Tone::Warning => (IconName::TriangleAlert, theme.warning),
         Tone::Error => (IconName::CircleAlert, theme.danger),
     };
@@ -65,6 +69,13 @@ pub fn banner(tone: Tone, text: impl IntoElement, action: Option<AnyElement>, cx
         .child(Icon::new(icon).size_4().mt(px(2.)).flex_none().text_color(color))
         .child(div().flex_1().min_w_0().text_sm().line_height(px(20.)).child(text))
         .children(action.map(|action| div().flex_none().child(action)))
+}
+
+/// For text that has to look like what it is. Many fonts for programmers turn `!=` or `->` into one sign.
+pub fn literal() -> FontFeatures {
+    static FEATURES: LazyLock<FontFeatures> =
+        LazyLock::new(|| FontFeatures(Arc::new(["calt", "liga", "clig"].map(|tag| (tag.into(), 0)).into())));
+    FEATURES.clone()
 }
 
 /// A page that has nothing to show but what to do next.

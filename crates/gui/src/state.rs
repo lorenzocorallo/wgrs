@@ -108,7 +108,12 @@ pub struct Store {
     pub backend: Backend,
     pub status: Status,
     tunnels: Vec<Rc<Tunnel>>,
+    /// Not shown, but their names are taken.
     hidden: BTreeSet<String>,
+    hidden_existing: BTreeSet<String>,
+    /// The old and the new name of the tunnel that the editor is saving. The daemon tells about the
+    /// change before it answers, and the selection has to follow.
+    pub renaming: Option<(SharedString, SharedString)>,
     pending: HashMap<SharedString, Pending>,
     autostart: HashMap<SharedString, bool>,
     /// Why the last attempt to connect failed.
@@ -130,6 +135,8 @@ impl Store {
             status: Status::Loading,
             tunnels: Vec::new(),
             hidden,
+            hidden_existing: BTreeSet::new(),
+            renaming: None,
             pending: HashMap::new(),
             autostart: HashMap::new(),
             failures: HashMap::new(),
@@ -150,6 +157,11 @@ impl Store {
 
     pub fn get(&self, name: &str) -> Option<&Rc<Tunnel>> {
         self.tunnels.iter().find(|tunnel| tunnel.name == name)
+    }
+
+    /// Whether a tunnel has this name, and if so, whether it is hidden.
+    pub fn taken(&self, name: &str) -> Option<bool> {
+        self.get(name).map(|_| false).or_else(|| self.hidden_existing.contains(name).then_some(true))
     }
 
     pub fn phase(&self, tunnel: &Tunnel) -> Phase {
@@ -225,6 +237,12 @@ impl Store {
         .detach();
     }
 
+    /// Takes a list that was read after an operation.
+    pub fn replace(&mut self, tunnels: Vec<TunnelInfo>, cx: &mut Context<Self>) {
+        self.stale |= self.listing;
+        self.listed(Ok(tunnels), cx);
+    }
+
     fn listed(&mut self, result: Result<Vec<TunnelInfo>, Failure>, cx: &mut Context<Self>) {
         let was_ready = matches!(self.status, Status::Ready);
         let infos = match result {
@@ -239,10 +257,14 @@ impl Store {
                 return;
             }
         };
-        let shown = infos.into_iter().filter(|info| !self.hidden.contains(&info.name));
+        let (hidden, shown): (Vec<_>, Vec<_>) =
+            infos.into_iter().partition(|info| self.hidden.contains(&info.name));
+        self.hidden_existing = hidden.into_iter().map(|info| info.name).collect();
+
         let mut known: HashMap<_, _> =
             self.tunnels.iter().map(|tunnel| (tunnel.name.clone(), tunnel.clone())).collect();
         let tunnels: Vec<_> = shown
+            .into_iter()
             .map(|info| match known.remove(info.name.as_str()) {
                 Some(tunnel) if tunnel.info == info => tunnel,
                 _ => Rc::new(Tunnel::new(info)),

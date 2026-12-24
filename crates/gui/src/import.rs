@@ -844,7 +844,7 @@ impl Importer {
 }
 
 /// The name of one, or how many there are.
-fn count(names: &[SharedString]) -> String {
+pub fn count(names: &[SharedString]) -> String {
     match names {
         [only] => only.to_string(),
         _ => format!("{} tunnels", names.len()),

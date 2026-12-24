@@ -8,8 +8,10 @@ actions!(
         // Everywhere
         NewTunnel,
         ImportFiles,
+        BackUp,
         OpenSettings,
         EditTunnel,
+        ExportSelected,
         HideSelected,
         DeleteSelected,
         Save,

@@ -5,6 +5,7 @@ mod backend;
 mod config_text;
 mod details;
 mod editor;
+mod export;
 mod format;
 mod held_key;
 mod import;

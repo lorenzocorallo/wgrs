@@ -420,7 +420,8 @@ pub fn more_button() -> Button {
 
 /// What else can be done with the selected tunnels.
 pub fn more_menu(menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>) -> PopupMenu {
-    menu.menu("Hide", Box::new(HideSelected))
+    menu.menu("Export…", Box::new(ExportSelected))
+        .menu("Hide", Box::new(HideSelected))
         .separator()
         .item(PopupMenuItem::new("Delete…").action(Box::new(DeleteSelected)).danger())
 }
@@ -452,6 +453,8 @@ impl Render for TunnelList {
                             .dropdown_menu_with_anchor(Anchor::TopRight, |menu, _, _| {
                                 menu.menu("New tunnel", Box::new(NewTunnel))
                                     .menu("Import…", Box::new(ImportFiles))
+                                    .separator()
+                                    .menu("Back up all tunnels…", Box::new(BackUp))
                             }),
                     ),
             )

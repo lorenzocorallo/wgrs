@@ -5,6 +5,7 @@ use crate::{
     actions::*,
     details::{Details, DetailsEvent},
     editor::{Editor, EditorEvent, Stored},
+    export::Exporter,
     import::Importer,
     list::{ListEvent, TunnelList},
     page::PageEvent,
@@ -48,6 +49,7 @@ enum Leave {
 #[derive(Clone)]
 enum Page {
     Import(Entity<Importer>),
+    Export(Entity<Exporter>),
     Settings(Entity<SettingsPage>),
 }
 
@@ -59,6 +61,7 @@ impl Page {
     fn view(&self) -> AnyView {
         match self {
             Self::Import(page) => page.clone().into(),
+            Self::Export(page) => page.clone().into(),
             Self::Settings(page) => page.clone().into(),
         }
     }
@@ -66,6 +69,7 @@ impl Page {
     fn enter(&self, window: &mut Window, cx: &mut App) {
         match self {
             Self::Import(page) => page.update(cx, |page, cx| page.enter(window, cx)),
+            Self::Export(page) => page.update(cx, |page, cx| page.enter(window, cx)),
             Self::Settings(page) => page.update(cx, |page, cx| page.enter(window, cx)),
         }
     }
@@ -303,6 +307,10 @@ impl Shell {
     /// reason against it, asks and continues later.
     fn may_leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let closing = matches!(leave, Leave::Window);
+        if closing && let Some(exporter) = self.writing(cx) {
+            exporter.update(cx, |exporter, _| exporter.quit_when_written());
+            return false;
+        }
         if closing && self.is_storing(cx) {
             self.ask_to_close_early(window, cx);
             return false;
@@ -317,6 +325,13 @@ impl Shell {
         }
         self.ask_to_discard(leave, window, cx);
         false
+    }
+
+    fn writing(&self, cx: &App) -> Option<Entity<Exporter>> {
+        self.pages.iter().find_map(|(page, _)| match page {
+            Page::Export(exporter) if exporter.read(cx).is_writing() => Some(exporter.clone()),
+            _ => None,
+        })
     }
 
     fn ask_to_discard(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
@@ -543,6 +558,7 @@ impl Shell {
             PageEvent::Focus if is_on_top => self.restore_focus(window, cx),
             PageEvent::Focus => {}
             PageEvent::Close => self.close_page(window, cx),
+            PageEvent::Quit => self.quit(window, cx),
             PageEvent::Imported { names, done } => {
                 // Whoever imports a tunnel wants to see it.
                 self.unhide(names, cx);
@@ -584,6 +600,18 @@ impl Shell {
         self.open_page(&importer, Page::Import(importer.clone()), window, cx);
     }
 
+    /// Without names, exports everything.
+    fn export(&mut self, names: Option<Vec<SharedString>>, window: &mut Window, cx: &mut Context<Self>) {
+        let nothing = match &names {
+            Some(names) => names.is_empty(),
+            None => self.store.read(cx).all().is_empty(),
+        };
+        if !nothing {
+            let exporter = cx.new(|cx| Exporter::new(names, self.store.clone(), window, cx));
+            self.open_page(&exporter, Page::Export(exporter.clone()), window, cx);
+        }
+    }
+
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = cx.new(|cx| SettingsPage::new(self.store.clone(), self.preferences.clone(), cx));
         self.open_page(&settings, Page::Settings(settings.clone()), window, cx);
@@ -617,6 +645,7 @@ impl Shell {
         if let Some((page, _)) = self.pages.last() {
             match page.clone() {
                 Page::Import(importer) if importer.read(cx).is_storing() => {}
+                Page::Export(exporter) if exporter.read(cx).is_writing() => {}
                 _ => self.close_page(window, cx),
             }
             return;
@@ -743,8 +772,13 @@ impl Render for Shell {
         }
         shell
             .on_action(cx.listener(|this, _: &NewTunnel, window, cx| this.new_tunnel(window, cx)))
+            .on_action(cx.listener(|this, _: &BackUp, window, cx| this.export(None, window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &EditTunnel, window, cx| this.edit(window, cx)))
+            .on_action(cx.listener(|this, _: &ExportSelected, window, cx| {
+                let names = this.list.read(cx).selected().to_vec();
+                this.export(Some(names), window, cx);
+            }))
             .on_action(cx.listener(|this, _: &HideSelected, window, cx| this.hide_selected(window, cx)))
             .on_action(cx.listener(|this, _: &DeleteSelected, window, cx| this.delete_selected(window, cx)))
             .on_action(cx.listener(|this, _: &Save, window, cx| {

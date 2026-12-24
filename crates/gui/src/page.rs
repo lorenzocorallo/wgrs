@@ -1,4 +1,4 @@
-//! What import and settings have in common: they cover the window until they are
+//! What import, export and settings have in common: they cover the window until they are
 //! closed, with a title above and the actions below.
 
 use crate::actions::Back;
@@ -13,7 +13,10 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use std::{env, path::PathBuf};
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
 
 /// Wide enough for keys and addresses, narrow enough to connect a row with its button.
 const COLUMN: Pixels = px(640.);
@@ -25,6 +28,8 @@ pub enum PageEvent {
     Close,
     /// The work goes on elsewhere on the page, and the focus should follow.
     Focus,
+    /// The user wanted to quit, and now it is possible.
+    Quit,
     /// These tunnels were stored. If that was all, the page is `done`.
     Imported {
         names: Vec<SharedString>,
@@ -84,5 +89,13 @@ pub fn typed_path(text: &str) -> PathBuf {
         Some("") => home,
         Some(rest) if rest.starts_with('/') => home.join(&rest[1..]),
         _ => home.join(text),
+    }
+}
+
+/// For display, with `~` for the home directory.
+pub fn shown_path(path: &Path) -> String {
+    match env::home_dir().and_then(|home| path.strip_prefix(home).ok().map(Path::to_owned)) {
+        Some(rest) => Path::new("~").join(rest).display().to_string(),
+        None => path.display().to_string(),
     }
 }

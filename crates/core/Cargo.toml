@@ -1,0 +1,18 @@
+[package]
+name = "wgrs-core"
+description = "WireGuard configuration parsing, validation and keys for wgrs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64ct.workspace = true
+curve25519-dalek.workspace = true
+getrandom.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

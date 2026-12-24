@@ -2034,6 +2034,13 @@ dependencies = [
 [[package]]
 name = "wgrs"
 version = "0.1.0"
+dependencies = [
+ "async-io",
+ "futures",
+ "wgrs-common",
+ "wgrs-core",
+ "zbus",
+]
 
 [[package]]
 name = "wgrs-backup"

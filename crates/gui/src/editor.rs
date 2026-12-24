@@ -806,8 +806,11 @@ impl Render for Editor {
             .child(self.header(window, cx))
             .child(
                 v_flex()
+                    .id("content")
                     .flex_1()
                     .min_h_0()
+                    // In a small window not everything fits.
+                    .overflow_y_scroll()
                     .gap_3()
                     .p_4()
                     .children(self.message(cx))

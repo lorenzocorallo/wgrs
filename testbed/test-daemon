@@ -1,0 +1,586 @@
+#!/bin/bash
+# Installs wgrsd in a testbed machine and checks what it does, through D-Bus and as different users.
+# Usage: testbed/test-daemon [--keep]     (--keep leaves the machine running)
+set -euo pipefail
+
+if [[ ${1:-} != --inside ]]; then
+  export WGRS_TESTBED=${WGRS_TESTBED:-wgrs-daemon}
+  cd "$(dirname "${BASH_SOURCE[0]}")/.."
+  testbed=testbed/testbed
+
+  cargo build --release -p wgrsd --bin wgrsd --example hostile
+  [[ ${1:-} == --keep ]] || trap '$testbed down' EXIT
+  $testbed up
+  stage=$(mktemp -d)
+  install -D target/release/wgrsd "$stage/usr/lib/wgrs/wgrsd"
+  install -D target/release/examples/hostile "$stage/usr/local/bin/hostile"
+  install -D testbed/test-daemon "$stage/usr/local/bin/test-daemon"
+  install -Dm644 packaging/system/io.github.lorenzocorallo.Wgrs1.conf -t "$stage/usr/share/dbus-1/system.d"
+  install -Dm644 packaging/system/io.github.lorenzocorallo.Wgrs1.service -t "$stage/usr/share/dbus-1/system-services"
+  install -Dm644 packaging/system/wgrsd.service -t "$stage/usr/lib/systemd/system"
+  install -Dm644 packaging/system/io.github.lorenzocorallo.wgrs.policy -t "$stage/usr/share/polkit-1/actions"
+  install -Dm644 packaging/system/io.github.lorenzocorallo.wgrs.rules -t "$stage/usr/share/polkit-1/rules.d"
+  # Only files: with directories in the archive, tar changes the mode of the machine's own for a moment,
+  # and polkit, which reads its rules again just then, finds none.
+  (cd "$stage" && find . -type f -print0 | tar --owner=0 --group=0 --null -T - -c) | $testbed root tar -C / -x
+  rm -r "$stage"
+  $testbed root systemctl daemon-reload
+  $testbed root busctl call org.freedesktop.DBus / org.freedesktop.DBus ReloadConfig
+  $testbed root /usr/local/bin/test-daemon --inside
+  exit
+fi
+
+# ---- From here on, this runs as root in the machine. ----
+
+service=io.github.lorenzocorallo.Wgrs1
+object=/io/github/lorenzocorallo/Wgrs1
+store=/etc/wireguard
+work=$(mktemp -d)
+chmod 777 "$work"
+passed=0 failed=0
+
+section() { printf '\n%s\n' "$1"; }
+
+# is WHAT EXPECTED ACTUAL
+is() {
+  if [[ $2 == "$3" ]]; then
+    passed=$((passed + 1)); printf '  ok      %s\n' "$1"
+  else
+    failed=$((failed + 1)); printf '  FAILED  %s\n          expected: %s\n          got:      %s\n' "$1" "$2" "$3"
+  fi
+}
+
+# has WHAT PATTERN ACTUAL: like `is`, with a bash pattern
+has() {
+  if [[ $3 == $2 ]]; then is "$1" "" ""; else is "$1" "$2" "$3"; fi
+}
+
+# yes WHAT CMD... and no WHAT CMD...
+yes() { local what=$1; shift; if "$@" >/dev/null 2>&1; then is "$what" 0 0; else is "$what" 0 "$?"; fi; }
+no() { local what=$1; shift; if "$@" >/dev/null 2>&1; then is "$what" failure success; else is "$what" 1 1; fi; }
+
+# as USER CMD...
+as() {
+  local user=$1; shift
+  if [[ $user == root ]]; then "$@"; return; fi
+  systemd-run --quiet --pipe --wait --collect --expand-environment=no --user --machine="$user@.host" -- "$@"
+}
+
+# call USER METHOD [SIGNATURE ARGS...]: prints the result as compact JSON, or the error message
+call() {
+  local user=$1 out; shift
+  if out=$(as "$user" busctl --json=short --timeout=150 --allow-interactive-authorization=no -- \
+    call $service $object $service "$@" 2>&1); then
+    if [[ $out == \{* ]]; then jq -c '.data[0]' <<<"$out"; fi
+  else
+    printf '%s\n' "${out#Call failed: }"
+  fi
+}
+
+# prompted USER PASSWORD METHOD ...: like `call`, with a password agent on a terminal. Prints what
+# the user sees. While the prompt is open, $work/open exists, and it is answered once $work/go does.
+prompted() {
+  local user=$1 password=$2; shift 2
+  rm -f "$work/open"
+  faillock --user tester --reset # or a few wrong passwords lock the account
+  as "$user" python3 -c '
+import os, pathlib, pty, sys, time
+work, password, command = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
+pid, terminal = pty.fork()
+if pid == 0:
+    os.execvp(command[0], command)
+seen = b""
+while True:
+    try:
+        data = os.read(terminal, 4096)
+    except OSError:
+        break
+    seen += data
+    if b"Password: " in data:
+        (work / "open").touch()
+        time.sleep(0.2)  # pkttyagent discards what was typed before it is ready
+        while not (work / "go").exists():
+            time.sleep(0.02)
+        os.write(terminal, password.encode() + b"\n")
+print(seen.decode().replace("\r", ""))
+' "$work" "$password" sh -c 'pkttyagent & sleep 0.3; exec busctl --timeout=150 -- call "$@"' \
+    sh $service $object $service "$@" 2>&1 || true
+}
+
+# open_prompt ARGS...: runs `prompted` in the background, with its output in $work/prompted, and
+# returns when the prompt is open. `touch $work/go; wait` finishes it.
+open_prompt() {
+  rm -f "$work/go" "$work/open"
+  prompted "$@" >"$work/prompted" &
+  until_true test -e "$work/open"
+}
+
+# until_true CMD...: waits up to 10 seconds
+until_true() {
+  local i
+  for ((i = 0; i < 100; i++)); do "$@" >/dev/null 2>&1 && return; sleep 0.1; done
+  return 1
+}
+
+connect() { call "${2:-tester}" SetActive asb 1 "$1" true | jq -r '.[0][1]'; }
+disconnect() { call "${2:-tester}" SetActive asb 1 "$1" false | jq -r '.[0][1]'; }
+# save USER NAME CONFIG [REPLACES ETAG RECONNECT]
+save() { call "$1" SaveTunnel '(ssssb)' "$2" "$3" "${4:-}" "${5:-}" "${6:-false}"; }
+# info NAME FIELD: a field of the list by its position; see TunnelInfo
+info() { call tester ListTunnels | jq -r --arg name "$1" ".[] | select(.[0] == \$name) | .[$2]"; }
+active() { info "$1" 1; }
+autostart() { info "$1" 2; }
+problem() { info "$1" 4; }
+etag() { info "$1" 5; }
+up() { ip link show "$1" >/dev/null 2>&1; }
+mtime() { stat -c %y "$store/$1.conf"; }
+
+# config ADDRESS ALLOWED [INTERFACE LINES] [PEER LINES]
+key=$(wg genkey)
+peer=$(wg genkey | wg pubkey)
+config() {
+  printf '[Interface]\nPrivateKey = %s\nAddress = %s\n%s\n[Peer]\nPublicKey = %s\nAllowedIPs = %s\n%s\n' \
+    "$key" "$1" "${3:-}" "$peer" "$2" "${4:-}" | sed '/^$/d'
+}
+# shown OUTPUT: the message in the output of `prompted`
+shown() { sed -n '/AUTHENTICATING FOR/,/^Authenticating as/p' <<<"$1" | sed '1d; $d; s/\x1b\[[0-9;]*m//g'; }
+# unbroken TEXT: a message without the line breaks of the daemon
+unbroken() { local text=${1//$'\\\n    '/}; printf '%s\n' "${text//$'\n    '/ }"; }
+etag_of() { printf '%s\n' "$1" | sha256sum | cut -d' ' -f1; }
+success='"????????????????????????????????????????????????????????????????"'
+
+section 'Who may do what'
+is 'tester may list' '[]' "$(call tester ListTunnels)"
+is 'root may list' '[]' "$(call root ListTunnels)"
+is 'root may store' "\"$(etag_of "$(config 10.1.0.1/24 10.1.0.0/24)")\"" "$(save root one "$(config 10.1.0.1/24 10.1.0.0/24)")"
+denied='administrator authentication is needed'
+is 'guest may not list' 'you are not authorized to do this' "$(call guest ListTunnels)"
+is 'guest may not read counters' 'you are not authorized to do this' "$(call guest Stats)"
+is 'guest may not connect' "$denied" "$(call guest SetActive asb 1 one true)"
+is 'guest learns nothing about names' "$denied" "$(call guest SetActive asb 1 none true)"
+is 'guest may not read keys' "$denied" "$(call guest ReadConfigs as 1 one)"
+is 'guest may not store' "$denied" "$(save guest two "$(config 10.1.0.1/24 10.1.0.0/24)")"
+is 'guest may not import' "$denied" "$(call guest ImportTunnels 'a(ss)b' 0 true)"
+is 'guest may not delete' "$denied" "$(call guest DeleteTunnels as 1 one)"
+is 'guest may not enable' "$denied" "$(call guest SetAutostart sb one true)"
+has 'only root may own the name' '*denied*' "$(as tester busctl call org.freedesktop.DBus / org.freedesktop.DBus RequestName su $service 0 2>&1)"
+has 'other interfaces are closed' '*denied*' "$(as tester busctl introspect $service $object 2>&1)"
+touch "$work/go"
+out=$(prompted guest tester ReadConfigs as 1 one)
+has 'guest may, with an administrator password' "*AUTHENTICATING FOR *.manage*PrivateKey = $key*" "$out"
+out=$(prompted guest wrong ReadConfigs as 1 one)
+has 'but not with a wrong one' '*AUTHENTICATION FAILED*you are not authorized to do this*' "$out"
+
+section 'Store, list, read'
+psk=$(wg genpsk)
+text=$(config '10.2.0.1/24, fd02::1/64' 10.2.0.0/24 $'DNS = 9.9.9.9, example.org\nListenPort = 5555\nMTU = 1400' \
+  $'Endpoint = 192.0.2.1:51820\nPersistentKeepalive = 25\nPresharedKey = '"$psk")
+has 'a tunnel is created' "$success" "$(save tester two "$text")"
+is 'its file is private' '600 root:root' "$(stat -c '%a %U:%G' $store/two.conf)"
+is 'no temporary file is left' '' "$(find $store -name '.*' -type f)"
+is 'it is listed completely' \
+  "$(jq -nc --arg key "$(wg pubkey <<<"$key")" --arg peer "$peer" --arg etag "$(etag_of "$text")" '["two", false, false, false, "", $etag, $key,
+    ["10.2.0.1/24", "fd02::1/64"], ["9.9.9.9", "example.org"], 5555, 1400, [[$peer, "192.0.2.1:51820", ["10.2.0.0/24"], 25, true]]]')" \
+  "$(call tester ListTunnels | jq -c '.[] | select(.[0] == "two")')"
+is 'the list contains no secrets' 0 "$(call tester ListTunnels | grep -cF -e "$key" -e "$psk" || true)"
+is 'it can be read back' "$(jq -nc --arg text "$text"$'\n' '[["two", $text]]')" "$(call tester ReadConfigs as 1 two)"
+is 'reading fails as a whole' 'there is no tunnel named none' "$(call tester ReadConfigs as 2 two none)"
+is 'creating does not overwrite' 'a tunnel named two already exists' "$(save tester two "$(config 10.9.0.1/24 10.9.0.0/24)")"
+has 'text is normalized' "$success" "$(save tester crlf $'\xef\xbb\xbf[Interface]\r\nPrivateKey = '"$key"$'\r\n\r\n\r\n')"
+is 'to LF, one final newline and no byte order mark' "$(printf '[Interface]\nPrivateKey = %s\n' "$key" | sha256sum)" "$(sha256sum <$store/crlf.conf)"
+
+section 'Change and rename'
+old=$(etag two)
+text=$(config 10.2.0.1/24 10.2.0.0/24)
+has 'a tunnel is changed' "$success" "$(save tester two "$text" two "$old")"
+is 'a second change of the old version is a conflict' 'two was changed since you opened it' "$(save tester two "$text" two "$old")"
+is 'a missing tunnel cannot be changed' 'there is no tunnel named none' "$(save tester none "$text" none "$old")"
+call tester SetAutostart sb two true >/dev/null
+has 'a rename' "$success" "$(save tester zwei "$text" two "$(etag two)")"
+no 'removes the old file' test -e $store/two.conf
+is 'and moves autostart' 'enabled disabled' "$(systemctl is-enabled wg-quick@zwei) $(systemctl is-enabled wg-quick@two || true)"
+is 'but not onto another tunnel' 'a tunnel named one already exists' "$(save tester one "$text" zwei "$(etag zwei)")"
+
+section 'Autostart'
+is 'is listed' true "$(autostart zwei)"
+yes 'exists at both targets' test -L /etc/systemd/system/multi-user.target.wants/wg-quick@zwei.service
+is 'switches off' '' "$(call tester SetAutostart sb zwei false)"
+is 'is listed as off' false "$(autostart zwei)"
+is 'needs a tunnel' 'there is no tunnel named none' "$(call tester SetAutostart sb none true)"
+
+section 'Names and configs that must not get through'
+for name in '' ../passwd a/b '-h' .hidden 'a b' 'a;id' '$(id)' sixteen_letters_ all lo interfaces a=b $'a\nb' 'wg@x' 'ü'; do
+  has "name $(printf %q "$name")" '*name*' "$(save tester "$name" "$text")"
+  has "  connecting it" '*name*' "$(connect "$name")"
+done
+is 'nothing was stored' 'crlf one zwei' "$(cd $store && echo * | sed 's/\.conf//g')"
+hooks_refused='administrator authentication is needed to store commands that run as root'
+for line in 'PostUp = id' 'postup=id' $'\tPreUp\t=\tid' 'PreDown = id # comment'; do
+  is "hook $(printf %q "$line")" "$hooks_refused" "$(save tester evil "$(config 10.3.0.1/24 10.3.0.0/24 "$line")")"
+done
+for line in 'PostUp # = id' $'MTU = 1400\rPostUp = id' $'\vPostUp = id' $'PostUp = id' 'PostUp' $'[Foo]\nPostUp = id' $'\e[2JPostUp = id'; do
+  has "line $(printf %q "$line")" 'line [0-9]*: *' "$(save tester evil "$(config 10.3.0.1/24 10.3.0.0/24 "$line")")"
+done
+is 'an empty config' 'line 1: an `[Interface]` section is required' "$(save tester evil '')"
+no 'nothing was stored' test -e $store/evil.conf
+
+section 'Import'
+out=$(call tester ImportTunnels 'a(ss)b' 4 imp1 "$(config 10.4.1.1/24 10.4.1.0/24)" ../imp2 "$text" imp3 nonsense one "$text" false)
+is 'good ones are stored, bad ones explained' '["imp1","../imp2","imp3","one"] true true true true' \
+  "$(jq -c 'map(.[0])' <<<"$out") $(jq -r '[.[0][1] == "", (.[1][1] | startswith("names ")), (.[2][1] | startswith("line 1")), .[3][1] == "a tunnel named one already exists"] | join(" ")' <<<"$out")"
+is 'overwriting on request' '[["one",""]]' "$(call tester ImportTunnels 'a(ss)b' 1 one "$text" true)"
+is 'wrote it' "$(etag_of "$text")" "$(etag one)"
+is 'one hook without approval stops everything' "$hooks_refused" \
+  "$(call tester ImportTunnels 'a(ss)b' 2 imp4 "$text" imp5 "$(config 10.4.5.1/24 10.4.5.0/24 'PostUp = id')" false)"
+no 'nothing was stored' test -e $store/imp4.conf
+is 'deleting' '[["imp1",""],["none","there is no tunnel named none"]]' "$(call tester DeleteTunnels as 2 imp1 none)"
+
+section 'Connect, disconnect and counters'
+# The other end lives in its own network namespace, so that traffic really goes through the tunnel.
+# Its UDP socket stays in the namespace in which the interface was created.
+far=$(wg genkey)
+ip netns add far
+ip link add far type wireguard
+wg set far private-key <(echo "$far") listen-port 7777 peer "$(wg pubkey <<<"$key")" allowed-ips 10.5.0.1/32
+ip link set far netns far
+ip -n far address add 10.5.0.2/24 dev far
+ip -n far link set far up
+peer=$(wg pubkey <<<"$far") save tester near "$(peer=$(wg pubkey <<<"$far") config 10.5.0.1/24 10.5.0.0/24 '' 'Endpoint = 127.0.0.1:7777')" >/dev/null
+is 'connecting' '' "$(connect near)"
+is 'the unit is active' active "$(systemctl is-active wg-quick@near)"
+is 'the list agrees' true "$(active near)"
+is 'connecting again is fine' '' "$(connect near)"
+yes 'traffic flows' ping -c 3 -i 0.2 -s 1000 10.5.0.2
+stats=$(call tester Stats)
+is 'counters are those of the kernel' "$(wg show near transfer | cut -f2-) $(wg show near latest-handshakes | cut -f2) $(wg show near listen-port)" \
+  "$(jq -r '.[0] | "\(.[2][0][3])\t\(.[2][0][4]) \(.[2][0][2]) \(.[1])"' <<<"$stats")"
+is 'with the endpoint' '["near","127.0.0.1:7777",true]' "$(jq -c '.[0] | [.[0], .[2][0][1], .[2][0][3] > 3000]' <<<"$stats")"
+is 'and without keys' 0 "$(grep -cF -e "$key" -e "$far" <<<"$stats" || true)"
+is 'disconnecting' '' "$(disconnect near)"
+no 'removes the interface' up near
+is 'disconnecting again is fine' '' "$(disconnect near)"
+is 'the list agrees' false "$(active near)"
+is 'no counters are left' '[]' "$(call tester Stats)"
+
+names=(p1 p2 p3 p4 p5 p6)
+for i in 1 2 3 4; do save tester "p$i" "$(config "10.6.$i.1/24" "10.6.$i.0/24")" >/dev/null; done
+for i in 5 6; do save tester "p$i" "$(config "10.6.$i.1/24" 0.0.0.0/0)" >/dev/null; done
+is 'six at once, two of them full tunnels' true "$(call tester SetActive asb 6 "${names[@]}" true | jq 'all(.[1] == "")')"
+is 'all are up' 6 "$(wg show interfaces | tr ' ' '\n' | grep -c '^p[1-6]$')"
+is 'the full tunnels use different tables' 2 "$(wg show all fwmark | grep -v off | cut -f2 | sort -u | wc -l)"
+for i in 1 2 3; do connect p5 >/dev/null; disconnect p5 >/dev/null; done
+is 'reconnecting often is no problem for systemd' '' "$(disconnect p1)$(connect p1)$(disconnect p1)$(connect p1)$(disconnect p1)$(connect p1)$(disconnect p1)$(connect p1)$(disconnect p1)$(connect p1)$(disconnect p1)$(connect p1)"
+is 'deleting active tunnels at the same time' true "$(call tester DeleteTunnels as 6 "${names[@]}" | jq 'all(.[1] == "")')"
+is 'takes them down' '' "$(wg show interfaces)"
+
+section 'Changes made in a terminal'
+yes 'wg-quick up' wg-quick up near
+is 'is seen' true "$(active near)"
+is 'connecting it is fine' '' "$(connect near)"
+is 'it can be disconnected' '' "$(disconnect near)"
+no 'the interface is gone' up near
+is 'nothing is left behind' '' "$(systemctl list-units --all --plain --no-legend 'wgrs-disconnect-*')"
+ip link add near type wireguard
+is 'an interface that is not up' false "$(active near)"
+is 'can be disconnected too' '' "$(disconnect near)"
+no 'it is gone' up near
+ip link add near type wireguard
+is 'and does not keep a tunnel from connecting' '' "$(connect near)"
+is 'really' true "$(active near)"
+yes 'wg-quick down behind the back of systemd' wg-quick down near
+is 'the unit still claims to be active' active "$(systemctl is-active wg-quick@near)"
+is 'the list knows better' false "$(active near)"
+is 'connecting works anyway' '' "$(connect near)"
+yes 'the interface is there' up near
+ip link set near down
+is 'an interface that was set down is not connected' false "$(active near)"
+is 'although systemd thinks so' active "$(systemctl is-active wg-quick@near)"
+is 'connecting sets it up again' '' "$(connect near)"
+has 'completely' 'true *10.5.0.0/24*' "$(active near) $(ip route show dev near)"
+ip link delete near
+is 'disconnecting a deleted interface is fine' '' "$(disconnect near)"
+is 'no unit is active or failed' inactive "$(systemctl is-active wg-quick@near || true)"
+
+section 'Connections that fail'
+cat >$store/hookfail.conf <<END
+$(config 10.7.0.1/24 10.7.0.0/24 $'PreUp = echo first problem >&2\nPreUp = echo "second problem: '"$key"$'" >&2; false')
+END
+is 'the log explains it, without commands and keys' 'first problem; second problem: (key)' "$(connect hookfail)"
+no 'no interface is left' up hookfail
+printf '[Interface]\nPrivateKey = %s\n' "${key:0:30}" >$store/badkey.conf
+is 'a broken file is listed' "line 2: a key is 32 bytes encoded as 44 base64 characters ending in \`=\`" "$(problem badkey)"
+has 'it can be tried, and the error does not repeat the key' '*Key is not the correct length or format*' "$(connect badkey)"
+is '(really not)' 0 "$(connect badkey | grep -cF "${key:0:30}" || true)"
+
+# A name server that does not answer: wg retries forever.
+cp /etc/resolv.conf "$work/resolv.conf"
+printf 'nameserver 192.0.2.1\noptions timeout:1 attempts:1\n' >/etc/resolv.conf
+for i in 1 2; do save tester "lost$i" "$(config "10.7.$i.1/24" "10.7.$i.0/24" '' 'Endpoint = vpn.example.com:1')" >/dev/null; done
+start=$SECONDS
+connect lost1 >"$work/lost1" &
+connect lost2 >"$work/lost2" &
+yes 'an unresolvable endpoint keeps the unit waiting' until_true up lost2
+is 'that does not count as connected' false "$(active lost2)"
+is 'others can connect meanwhile' '' "$(connect one)"
+is 'connecting it from a second place' '' "$(connect lost2 >"$work/lost2b" &)"
+sleep 0.5
+is 'disconnecting it' '' "$(disconnect lost2)"
+until_true test -s "$work/lost2b"
+is 'cancels both attempts at once' 'the attempt to connect was cancelled the attempt to connect was cancelled' "$(cat "$work/lost2") $(cat "$work/lost2b")"
+yes 'quickly' test $((SECONDS - start)) -lt 10
+no 'no interface is left' up lost2
+wait
+has 'the other one gives up' "no connection within 25 seconds: *: \`vpn.example.com:1'*" "$(cat "$work/lost1")"
+yes 'after 25 seconds' test $((SECONDS - start)) -ge 25 -a $((SECONDS - start)) -lt 32
+no 'no interface is left' up lost1
+connect lost1 >"$work/lost1" &
+until_true up lost1
+is 'deleting a connecting tunnel' '[["lost1",""]]' "$(call tester DeleteTunnels as 1 lost1)"
+no 'takes it down' up lost1
+connect lost2 >"$work/lost2" &
+until_true up lost2
+has 'fixing the endpoint of a connecting tunnel' "$success" \
+  "$(save tester lost2 "$(config 10.7.2.1/24 10.7.2.0/24 '' 'Endpoint = 192.0.2.1:1')" lost2 "$(etag lost2)" true)"
+yes 'connects it' up lost2
+wait
+cat "$work/resolv.conf" >/etc/resolv.conf
+call tester DeleteTunnels as 2 one lost2 >/dev/null
+
+section 'Changing an active tunnel'
+connect near >/dev/null
+is 'without reconnecting' "\"$(etag_of "$(config 10.5.0.9/24 10.5.0.0/24)")\"" \
+  "$(save tester near "$(config 10.5.0.9/24 10.5.0.0/24)" near "$(etag near)")"
+has 'nothing happens to the interface' '*10.5.0.1/24*' "$(ip -br addr show near)"
+is 'it cannot be renamed' 'disconnect near to rename it' "$(save tester nah "$(config 10.5.0.9/24 10.5.0.0/24)" near "$(etag near)")"
+has 'reconnecting' "$success" "$(save tester near "$(config 10.5.0.8/24 10.5.0.0/24)" near "$(etag near)" true)"
+has 'applies the change' '*10.5.0.8/24*' "$(ip -br addr show near)"
+has 'renaming and reconnecting' "$success" "$(save tester nah "$(config 10.5.0.8/24 10.5.0.0/24)" near "$(etag near)" true)"
+is 'moves the interface' 'nah' "$(wg show interfaces)"
+has 'a change that does not connect' 'saved, but not connected: *' \
+  "$(save tester nah "$(config 10.5.0.8/24 10.5.0.0/24 '' 'Endpoint = nowhere.invalid:1')" nah "$(etag nah)" true)"
+yes 'is stored' grep -q nowhere.invalid $store/nah.conf
+no 'and disconnected' up nah
+call tester DeleteTunnels as 1 nah >/dev/null
+
+section 'SaveConfig'
+text=$(config 10.8.0.1/24 10.8.0.0/24 'SaveConfig = true')
+save tester keep "$text" >/dev/null
+connect keep >/dev/null
+has 'a change that would be lost is refused' 'with SaveConfig, WireGuard overwrites this file*' "$(save tester keep "$text" keep "$(etag keep)")"
+has 'also as an import' 'with SaveConfig, WireGuard overwrites this file*' "$(call tester ImportTunnels 'a(ss)b' 1 keep "$text" true | jq -r '.[0][1]')"
+text=$(config 10.8.0.2/24 10.8.0.0/24 'SaveConfig = true')
+is 'with a reconnect' "\"$(etag_of "$text")\"" "$(save tester keep "$text" keep "$(etag keep)" true)"
+is 'the new text wins' "$(etag_of "$text")" "$(etag keep)"
+has 'and is in use' '*10.8.0.2/24*' "$(ip -br addr show keep)"
+wg set keep listen-port 4321
+timeout 5 dbus-monitor --system "type='signal',interface='$service'" >"$work/signals" &
+sleep 0.5
+is 'disconnecting' '' "$(disconnect keep)"
+is 'lets wg-quick write the file' 4321 "$(info keep 9)"
+wait
+is 'which is announced' 1 "$(grep -c TunnelsChanged "$work/signals")"
+call tester DeleteTunnels as 1 keep >/dev/null
+
+section 'Commands that run as root'
+hook="echo \"\$(commands) \$(id -u) %i\" >>$work/hooks"
+text=$(config 10.3.0.1/24 10.3.0.0/24 "PostUp = $hook"$'\n'"PostDown = echo old >>$work/hooks")
+is 'nobody can store them without a prompt' "$hooks_refused" "$(save tester hooked "$text")"
+is 'not even with a retained authorization' "$hooks_refused" "$(save tester hooked "$text")"
+is 'without an agent the error says what is missing' \
+  'Call failed: no password prompt could be shown; start a polkit agent, such as hyprpolkitagent, and try again' \
+  "$(as tester busctl call $service $object $service SaveTunnel '(ssssb)' hooked "$text" '' '' false 2>&1)"
+touch "$work/go"
+out=$(prompted tester tester SaveTunnel '(ssssb)' hooked "$text" '' '' false)
+has 'with a password they are stored' "*AUTHENTICATING FOR *.hooks*AUTHENTICATION COMPLETE*s \"$(etag_of "$text")\"*" "$out"
+is 'after showing them exactly' "Authentication is required to run 2 commands as root:
+1. PostUp = echo \"\$(commands) \$(id -u) %i\" \\x3e\\x3e$work/hooks
+2. PostDown = echo old \\x3e\\x3e$work/hooks
+Tunnels: hooked" "$(unbroken "$(shown "$out")")"
+is 'they run' "1 1" "$(connect hooked >/dev/null; wc -l <"$work/hooks") $(grep -c ' 0 hooked$' "$work/hooks")"
+has 'keeping them needs no prompt' "$success" "$(save tester hooked "$text"$'\nPersistentKeepalive = 5' hooked "$(etag hooked)")"
+is 'reordering them does' "$hooks_refused" \
+  "$(save tester hooked "$(config 10.3.0.1/24 10.3.0.0/24 $'PostUp = b\n'"PostUp = $hook")" hooked "$(etag hooked)")"
+is 'renaming does, because of %i' "$hooks_refused" "$(save tester hooked2 "$text" hooked "$(etag hooked)" true)"
+is 'overwriting does' "$hooks_refused" "$(call tester ImportTunnels 'a(ss)b' 1 hooked "${text/old/new}" true | cat)"
+is 'overwriting with the same commands does not' '[["hooked",""]]' "$(call tester ImportTunnels 'a(ss)b' 1 hooked "$text" true)"
+has 'removing them does not' "$success" "$(save tester hooked "$(config 10.3.0.1/24 10.3.0.0/24)" hooked "$(etag hooked)" true)"
+is 'the old command cleans up in a reconnect' old "$(tail -1 "$work/hooks")"
+has 'afterwards they are not trusted any more' "$hooks_refused" "$(save tester hooked "$text" hooked "$(etag hooked)")"
+disconnect hooked >/dev/null
+printf '%s\nUnknown = 1\n' "$text" >$store/hooked.conf
+is 'nor are those in a file that we do not fully understand' "$hooks_refused" "$(save tester hooked "$text" hooked "$(etag hooked)")"
+
+# Markup, which polkit-gnome interprets; and the words that make hyprpolkitagent show only what is quoted
+# after them, unless they are in our part of the message; and spaces, which must not get lost.
+strange=$(config 10.3.0.1/24 10.3.0.0/24 $'PostUp = : \'<span size="1">\'; id && : \'</span>\' _a \\x26 to run \'ls\''"
+PostDown = :    ;id")
+out=$(prompted tester wrong SaveTunnel '(ssssb)' hooked2 "$strange" '' '' false)
+is 'nothing in a command can hide it' "Authentication is required to run 2 commands as root:
+1. PostUp = : '\\x3cspan size=\"1\"\\x3e'; id
+    \\x26\\x26 : '\\x3c/span\\x3e' _a \\x5cx26 to run
+    'ls'
+2. PostDown = : \\x20\\x20\\x20;id
+Tunnels: hooked2" "$(shown "$out")"
+has 'a wrong password stores nothing' '*AUTHENTICATION FAILED*you are not authorized to do this*' "$out"
+no 'really' test -e $store/hooked2.conf
+
+killswitch='! -o %i -m mark ! --mark $(wg show %i fwmark) -m addrtype ! --dst-type LOCAL -j REJECT'
+is 'a kill switch fits into the prompt' "$hooks_refused" "$(save tester long "$(config 10.3.0.1/24 10.3.0.0/24 \
+  "PostUp = iptables -I OUTPUT $killswitch && ip6tables -I OUTPUT $killswitch
+PreDown = iptables -D OUTPUT $killswitch && ip6tables -D OUTPUT $killswitch")")"
+nat() {
+  for iptables in iptables ip6tables; do
+    printf '%s -%s FORWARD -i %%i -j ACCEPT; %s -%s FORWARD -o %%i -j ACCEPT; ' $iptables "$1" $iptables "$1"
+    printf '%s -t nat -%s POSTROUTING -o eth0 -j MASQUERADE; ' $iptables "$1"
+  done
+}
+is 'and so does NAT' "$hooks_refused" \
+  "$(save tester long "$(config 10.3.0.1/24 10.3.0.0/24 "PostUp = $(nat A)"$'\n'"PostDown = $(nat D)")")"
+long=$(config 10.3.0.1/24 10.3.0.0/24 "$(printf 'PostUp = echo %s\n' {1..20})")
+is 'what does not fit is refused before any prompt' \
+  'the password prompt has no room for all commands of this config; as root, put the file into /etc/wireguard' \
+  "$(save tester long "$long")"
+is 'also in an import' 'the password prompt has no room for all commands of these configs; import fewer at once' \
+  "$(call tester ImportTunnels 'a(ss)b' 2 long "$long" long2 "$text" false)"
+
+open_prompt tester tester SaveTunnel '(ssssb)' raced "$text" '' '' false
+is 'an open prompt blocks nobody' "$success" "$(o=$(save tester raced "$(config 10.3.1.1/24 10.3.1.0/24)"); [[ $o == $success ]] && echo "$success" || echo "$o")"
+touch "$work/go"
+wait
+has 'what happened meanwhile counts' '*a tunnel named raced already exists*' "$(cat "$work/prompted")"
+
+open_prompt tester tester SaveTunnel '(ssssb)' raced "$text" raced "$(etag raced)" false
+echo '# root was here' >>$store/raced.conf
+touch "$work/go"
+wait
+has 'also for a change' '*raced was changed since you opened it*' "$(cat "$work/prompted")"
+is 'the file is untouched' '# root was here' "$(tail -1 $store/raced.conf)"
+
+refused_since() { journalctl -u wgrsd -o cat --since "@$1" | grep '^uid 1000: save raced2: '; }
+start=$(date +%s)
+open_prompt tester tester SaveTunnel '(ssssb)' raced2 "$text" '' '' false
+pkill -KILL -x busctl
+yes 'when the caller disconnects, the prompt ends' until_true refused_since "$start"
+is 'and nothing is stored' 'you are not authorized to do this' "$(refused_since "$start" | cut -d' ' -f5-)"
+touch "$work/go"
+pkill -KILL -x pkttyagent || true # it may be gone, but would not leave by itself
+wait
+open_prompt tester tester SaveTunnel '(ssssb)' raced2 "$text" '' '' false
+pkill -TERM -x pkttyagent
+touch "$work/go"
+wait
+has 'an agent that dies' '*you are not authorized to do this*' "$(cat "$work/prompted")"
+no 'stores nothing' test -e $store/raced2.conf
+call tester DeleteTunnels as 2 hooked raced >/dev/null
+
+section 'Odd things in /etc/wireguard'
+ln -s /etc/shadow $store/link.conf
+mkfifo $store/fifo.conf
+mkdir $store/dir.conf
+printf '\xff\xfe\n' >$store/binary.conf
+printf '[Interface]\n\0' >$store/nul.conf
+head -c 1100000 /dev/zero | tr '\0' '#' >$store/big.conf
+touch "$store/not a tunnel.conf" $store/averyveryverylongname.conf $store/notes.txt $store/-x.conf $store/.conf
+is 'are listed with a problem' 'big binary dir fifo link nul' \
+  "$(call tester ListTunnels | jq -r 'map(select(.[4] != "") | .[0]) - ["badkey"] | join(" ")')"
+is 'and do not hide the others' true "$(call tester ListTunnels | jq 'any(.[0] == "crlf" and .[4] == "")')"
+is 'nothing else is' 0 "$(call tester ListTunnels | jq '[.[] | select(.[0] | test("not|very|^-|^$"))] | length')"
+for name in link fifo dir; do
+  is "$name is not read" "$name.conf is not a regular file" "$(call tester ReadConfigs as 1 $name)"
+  is "$name is not replaced" "$name.conf is not a regular file" "$(call tester ImportTunnels 'a(ss)b' 1 $name "$text" true | jq -r '.[0][1]' 2>/dev/null || true)"
+done
+is 'binary is not read' 'binary.conf is not a text file' "$(call tester ReadConfigs as 1 binary)"
+is 'big is not read' 'big.conf is larger than 1 MiB' "$(call tester ReadConfigs as 1 big)"
+is 'links and pipes can be deleted' '["","","","",""]' "$(call tester DeleteTunnels as 5 link fifo binary nul big | jq -c 'map(.[1])')"
+yes 'without following the link' test -s /etc/shadow
+has 'a directory cannot' '*directory*' "$(call tester DeleteTunnels as 1 dir | jq -r '.[0][1]')"
+rm -r $store/dir.conf "$store/not a tunnel.conf" $store/a*.conf $store/-x.conf $store/.conf
+
+section 'Large and many calls'
+mapfile -t facts < <(as tester hostile oversized 2>&1)
+is 'a 20 MiB call is refused' '20 MiB call: too much at once; try again later' "${facts[0]:-}"
+is 'so are too many names' '1001 names: at most 1000 tunnels at a time' "${facts[1]:-}"
+is '6000 peers are fine' '6000 peers: ok, listed: 6000 "", connected: "", counted: 6000, disconnected: ""' \
+  "$(IFS=,; printf '%s' "${facts[*]:2:5}" | sed 's/,/, /g')"
+is 'more than 1 MiB is not' 'too large: the config is larger than 1 MiB' "${facts[7]:-}"
+call tester DeleteTunnels as 1 large >/dev/null
+has 'four calls with 15 MiB of commands each are refused' \
+  '[1-4] the password prompt has no room for all commands of these configs; import fewer at once*' "$(as tester hostile hooks 2>&1)"
+has 'of 1000 calls at once, some are refused' '* ok, [0-9]* too much at once; try again later' "$(as tester hostile burst 1000 2>&1)"
+is 'and then calls work again' true "$(call tester ListTunnels | jq 'length > 0')"
+as guest hostile flood 4 8 >/dev/null 2>&1 &
+sleep 1
+read -r unanswered worst < <(as tester timeout 60 hostile patient 5 2>&1) || true
+is 'during a flood over four connections, others get all their answers' 0 "$unanswered"
+yes "and soon (the slowest took $worst ms)" test "$worst" -lt 4000
+wait
+has 'the bus refuses descriptors' '*file descriptor*' "$(as tester hostile descriptors 2>&1)"
+# Short entries take many times the memory of their text.
+for i in 1 2 3 4; do
+  printf '[Interface]\nPrivateKey = %s\nDNS = a%s\n' "$key" "$(printf ',a%.0s' {1..500000})" >"$store/dense$i.conf"
+done
+for i in 1 2 3 4; do call tester ListTunnels >"$work/dense$i" & done
+wait
+is 'a list with too much in it still shows the rest' true \
+  "$(jq 'any(.[4] == "not shown, because the configs are too large") and any(.[0] == "crlf" and .[4] == "")' "$work"/dense? | sort -u)"
+rm $store/dense?.conf
+is 'the daemon never restarted' "$(systemctl show -P MainPID wgrsd)" "$(journalctl -u wgrsd -o json | jq -r 'select(.SYSLOG_IDENTIFIER == "wgrsd") | ._PID' | sort -u)"
+
+section 'Leaving and coming back'
+echo secret >$store/.wgrs-7.tmp
+config 10.7.0.1/24 10.7.0.0/24 'PreUp = sleep 60' >$store/stuck.conf
+config 10.7.1.1/24 10.7.1.0/24 'PostUp = sleep 8' >$store/slow.conf
+pid=$(systemctl show -P MainPID wgrsd)
+latency=$(as tester hostile latency crlf | paste -sd' ')
+wakeups() { cat "/proc/$pid"/task/*/status | awk '/ctxt_switches/ { n += $2 } END { print n }'; }
+sleep 2
+before=$(wakeups)
+sleep 52
+is 'after 54 idle seconds it is still there' active "$(systemctl is-active wgrsd)"
+# A timer from an earlier call goes off once, and async-io then needs up to a dozen switches to go
+# back to sleep. Something that polls would need hundreds.
+yes 'and slept all the time' test $(($(wakeups) - before)) -le 30
+# Calls that the bus passes on just before it hears that the daemon leaves. Freeze the bus while both are
+# sent, the calls last, because the bus goes on with what came last.
+as tester hostile later 8 >"$work/late" 2>&1 &
+as tester hostile later 8 stuck >"$work/late-stuck" 2>&1 &
+as tester hostile later 8 slow >"$work/late-slow" 2>&1 &
+sleep 1.5
+pkill -STOP -u dbus -x dbus-broker
+sleep 9
+pkill -CONT -u dbus -x dbus-broker
+wait
+is 'a call in the last moment is answered' ok "$(cat "$work/late")"
+yes 'then it exits' until_true sh -c 'test "$(systemctl is-active wgrsd)" = inactive'
+is 'without an error' 'success inactive' "$(systemctl show -P Result wgrsd) $(systemctl is-active wgrsd || true)"
+for name in stuck slow; do
+  has "connecting $name takes too long" '*disconnected*' "$(cat "$work/late-$name")"
+done
+yes 'a tunnel that is up by then stays up' until_true systemctl is-active wg-quick@slow
+is 'one that is not is given up' failed "$(systemctl is-active wg-quick@stuck)"
+is 'the daemon is started again by a call' true "$(call tester ListTunnels | jq 'length > 0')"
+no 'as a new process' test "$pid" = "$(systemctl show -P MainPID wgrsd)"
+no 'which cleans up after a crash' test -e $store/.wgrs-7.tmp
+systemctl stop wgrsd
+systemctl stop wg-quick@slow
+rm -r $store
+is 'a missing directory' '[]' "$(call tester ListTunnels)"
+is 'is created' '700 root:root' "$(stat -c '%a %U:%G' $store)"
+has 'and usable' "$success" "$(save tester one "$(config 10.1.0.1/24 10.1.0.0/24)")"
+systemctl stop wgrsd
+is 'many calls to a stopped daemon are answered' '' \
+  "$(as guest hostile burst 70 2>&1 | sed -E 's/[0-9]+ (you are not authorized to do this|too much at once; try again later)(, )?//g')"
+is 'and others can use it' true "$(call tester ListTunnels | jq 'length > 0')"
+
+section 'Finally'
+is 'no secret is in the journal' 0 "$(journalctl -u wgrsd -o cat | grep -cF -e "$key" -e "${key:0:30}" || true)"
+is 'every change is in the journal' 'uid 1000: save one: ok' "$(journalctl -u wgrsd -o cat | grep '^uid' | tail -1)"
+is 'nothing crashed' '' "$(journalctl -u wgrsd -o cat | grep -iE 'panic|dumped|cannot|seccomp' || true)"
+exposure=$(systemd-analyze security --no-pager wgrsd | sed -n 's/^→ Overall exposure level for wgrsd.service: //p')
+yes 'the sandbox is tight' test "${exposure%%.*}" -lt 2
+sleep 1
+memory=$(awk '/^(Rss|Pss):/ { printf "%s %s kB  ", $1, $2 }' "/proc/$(systemctl show -P MainPID wgrsd)/smaps_rollup")
+rm -r "$work"
+
+printf '\nIdle memory: %s\nLatency: %s\nExposure: %s\n%d passed, %d failed\n' "$memory" "$latency" "$exposure" "$passed" "$failed"
+((failed == 0))

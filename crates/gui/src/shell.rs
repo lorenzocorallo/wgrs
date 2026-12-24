@@ -20,8 +20,8 @@ use crate::{
 };
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Context, Entity, EntityId, EventEmitter, ExternalPaths,
-    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Render,
-    SharedString, StyleRefinement, Styled as _, Subscription, Task, Window,
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _,
+    PathPromptOptions, Render, SharedString, StyleRefinement, Styled as _, Subscription, Task, Window,
     base::Root,
     component::{
         ActiveTheme as _, Disableable as _, IconName, WindowExt as _,
@@ -113,6 +113,8 @@ pub struct Shell {
     pages: Vec<(Page, Subscription)>,
     /// What had the focus when a dialog or a page covered the editor.
     editing: Option<FocusHandle>,
+    /// File dialogs that are open. They can outlive the page they were opened from.
+    dialogs: usize,
     /// A config on its way to the editor. Selecting something else gives up on it.
     opening: Option<Task<()>>,
     /// In a small window: whether the content is shown and not the list.
@@ -184,6 +186,7 @@ impl Shell {
             editor: None,
             pages: Vec::new(),
             editing: None,
+            dialogs: 0,
             opening: None,
             content_open: false,
             focus: cx.focus_handle(),
@@ -271,6 +274,7 @@ impl Shell {
     pub fn is_busy(&self, cx: &App) -> bool {
         self.is_storing(cx)
             || self.opening.is_some()
+            || self.dialogs > 0
             || self.store.read(cx).is_busy()
             || self.preferences.read(cx).is_storing()
             || self.pages.iter().any(|(page, _)| match page {
@@ -799,15 +803,46 @@ impl Shell {
 
     /// Shows what is in the files, or lets the user choose some if there are none.
     fn import(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((Page::Import(importer), _)) = self.pages.last() {
-            importer.update(cx, |importer, cx| match files.is_empty() {
-                true => importer.choose(cx),
-                false => importer.receive(files, cx),
-            });
+        let importer = if let Some((Page::Import(importer), _)) = self.pages.last() {
+            importer.clone()
+        } else {
+            let importer = cx.new(|cx| Importer::new(self.store.clone(), window, cx));
+            self.open_page(&importer, Page::Import(importer.clone()), window, cx);
+            importer
+        };
+        if files.is_empty() {
+            self.choose_files(&importer, cx);
+        } else {
+            importer.update(cx, |importer, cx| importer.receive(files, cx));
+        }
+    }
+
+    fn choose_files(&mut self, importer: &Entity<Importer>, cx: &mut Context<Self>) {
+        if !importer.update(cx, |importer, cx| importer.ask(cx)) {
             return;
         }
-        let importer = cx.new(|cx| Importer::new(files, self.store.clone(), window, cx));
-        self.open_page(&importer, Page::Import(importer.clone()), window, cx);
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Import".into()),
+        });
+        let importer = importer.entity_id();
+        self.dialogs += 1;
+        cx.spawn(async move |this, cx| {
+            let files = answer.await.ok().and_then(Result::ok).map(Option::unwrap_or_default);
+            this.update_in(cx, |this, window, cx| {
+                this.dialogs -= 1;
+                let page = this.pages.iter().map(|(page, _)| page).find(|page| page.id() == importer);
+                if let Some(Page::Import(importer)) = page {
+                    importer.clone().update(cx, |importer, cx| importer.answered(files, cx));
+                } else if let Some(files) = files.filter(|files| !files.is_empty()) {
+                    // The page is gone, but what was chosen must not get lost.
+                    this.import(files, window, cx);
+                }
+            })
+        })
+        .detach();
     }
 
     /// Without names, exports everything.

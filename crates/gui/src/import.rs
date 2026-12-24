@@ -11,7 +11,7 @@ use crate::{
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
     InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState,
-    ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _, Subscription, Window,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -135,7 +135,7 @@ pub struct Importer {
     store: Entity<Store>,
     choosing: Choosing,
     path: Entity<InputState>,
-    /// The file dialog is open.
+    /// Its file dialog is open.
     asking: bool,
     /// Files being read, or one being decrypted.
     reading: usize,
@@ -169,13 +169,7 @@ pub struct Importer {
 impl EventEmitter<PageEvent> for Importer {}
 
 impl Importer {
-    /// Without files, asks for some. With files, see [`Self::receive`].
-    pub fn new(
-        files: Vec<PathBuf>,
-        store: Entity<Store>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let path = cx.new(|cx| InputState::new(window, cx).placeholder("~/Downloads/tunnel.conf"));
         let passphrase = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Passphrase"));
         let subscriptions = [
@@ -195,7 +189,7 @@ impl Importer {
                 _ => {}
             }),
         ];
-        let mut this = Self {
+        Self {
             store,
             choosing: Choosing::InDialog,
             path,
@@ -217,13 +211,7 @@ impl Importer {
             preview: cx.focus_handle(),
             from_outside: false,
             _subscriptions: subscriptions,
-        };
-        if files.is_empty() {
-            this.choose(cx);
-        } else {
-            this.receive(files, cx);
         }
-        this
     }
 
     /// Whether the page has to stay open for now.
@@ -232,7 +220,7 @@ impl Importer {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.storing || self.asking || self.reading > 0
+        self.storing || self.reading > 0
     }
 
     pub fn inputs(&self) -> [Entity<InputState>; 2] {
@@ -265,35 +253,24 @@ impl Importer {
         self.rows.is_empty() && self.unreadable.is_empty() && self.reading == 0
     }
 
-    /// Opens the file dialog.
-    pub fn choose(&mut self, cx: &mut Context<Self>) {
+    /// To be called before opening the file dialog. False if it is open already.
+    pub fn ask(&mut self, cx: &mut Context<Self>) -> bool {
         self.choosing = Choosing::InDialog;
         cx.notify();
-        if mem::replace(&mut self.asking, true) {
-            return;
+        !mem::replace(&mut self.asking, true)
+    }
+
+    /// Takes the answer of the file dialog. `None` if there is no such dialog on this system.
+    pub fn answered(&mut self, files: Option<Vec<PathBuf>>, cx: &mut Context<Self>) {
+        self.asking = false;
+        match files {
+            Some(files) if !files.is_empty() => self.read(files, cx),
+            // Cancelled, or a portal that could not open a dialog, which looks the same. So do not just
+            // go away.
+            Some(_) if self.choosing == Choosing::InDialog => self.choose_by_hand(false, cx),
+            Some(_) => {}
+            None => self.choose_by_hand(true, cx),
         }
-        let options = PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("Import".into()),
-        };
-        let answer = cx.prompt_for_paths(options);
-        cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            this.update(cx, |this, cx| {
-                this.asking = false;
-                match answer {
-                    Ok(Ok(Some(files))) if !files.is_empty() => this.read(files, cx),
-                    // Cancelled, or a portal that could not open a dialog, which looks the same. So do
-                    // not just go away.
-                    Ok(Ok(_)) if this.choosing == Choosing::InDialog => this.choose_by_hand(false, cx),
-                    Ok(Ok(_)) => {}
-                    Ok(Err(_)) | Err(_) => this.choose_by_hand(true, cx),
-                }
-            })
-        })
-        .detach();
     }
 
     fn choose_by_hand(&mut self, no_dialog: bool, cx: &mut Context<Self>) {
@@ -523,8 +500,7 @@ impl Importer {
         let done = !(0..self.rows.len()).any(|row| keep[row] && is_open(row))
             && self.unreadable.len() == unreadable
             && self.locked.is_empty()
-            && self.reading == 0
-            && !self.asking;
+            && self.reading == 0;
         self.stored =
             chosen.iter().zip(names).filter(|(row, _)| !keep[**row]).map(|(_, name)| name).collect();
         let mut kept = keep.iter();
@@ -579,7 +555,7 @@ impl Importer {
                 .child(
                     Button::new("choose")
                         .label("Choose files…")
-                        .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PageEvent::Import))),
                 )
                 .child(
                     Button::new("open")

@@ -30,7 +30,7 @@ pub enum PageEvent {
     Focus,
     /// The user wanted to quit, and now it is possible.
     Quit,
-    /// The user wants to import files.
+    /// The user wants to choose files to import.
     Import,
     /// These tunnels were stored. If that was all, the page is `done`.
     Imported {

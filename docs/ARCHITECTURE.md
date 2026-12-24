@@ -27,7 +27,8 @@ Three processes, one privilege boundary:
 ## Decisions
 
 **`/etc/wireguard` is the only store.** wgrs has no database and no private format. Whatever
-`wg-quick` can use is a tunnel in wgrs and the other way round. Which tunnels a user prefers not to
+`wg-quick@.service` can use is a tunnel in wgrs and the other way round. (Names with `=` or `+` work in
+`wg-quick`, but not as a unit instance; such files are left alone and not listed.) Which tunnels a user prefers not to
 see is a user setting (`hidden`), not a property of the tunnel.
 
 **Tunnels go up and down through `wg-quick@NAME.service`.** `wg-quick` is the reference for routes,
@@ -54,7 +55,7 @@ Each call is authorised through polkit for the *calling bus connection*:
 
 | Action | Allows | Active local session | Others |
 | --- | --- | --- | --- |
-| `…wgrs.status` | list tunnels, counters; no secrets | yes | administrator password |
+| `…wgrs.status` | list tunnels, counters; no secrets | yes | no: these calls run in the background and never prompt |
 | `…wgrs.control` | connect, disconnect | yes | administrator password |
 | `…wgrs.manage` | read configs with keys, create, edit, delete, autostart | `wheel`: yes, otherwise administrator password | administrator password |
 | `…wgrs.hooks` | store commands that run as root | administrator password, every time | administrator password, every time |
@@ -83,8 +84,8 @@ Rules for the daemon:
 
 ## Connecting and disconnecting
 
-State is derived, never stored: a tunnel is active when a WireGuard interface with its name exists,
-no matter who created it. Tunnels started with `wg-quick up` in a terminal are shown and can be
+State is derived, never stored: a tunnel is active when a WireGuard interface with its name is up, no
+matter who created it. An interface that exists but is down belongs to an attempt in progress. Tunnels started with `wg-quick up` in a terminal are shown and can be
 disconnected.
 
 `wg-quick@.service` waits forever for a DNS name that does not resolve. The daemon gives up after a

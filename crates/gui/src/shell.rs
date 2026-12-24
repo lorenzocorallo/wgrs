@@ -12,6 +12,7 @@ use crate::{
     preferences::Preferences,
     selection::Selection,
     settings::SettingsPage,
+    setup::Setup,
     state::{Notice, Status, Store},
     theme,
     widgets::{LIST_WIDTH, is_narrow, message_page},
@@ -51,6 +52,7 @@ enum Page {
     Import(Entity<Importer>),
     Export(Entity<Exporter>),
     Settings(Entity<SettingsPage>),
+    Setup(Entity<Setup>),
 }
 
 impl Page {
@@ -63,6 +65,7 @@ impl Page {
             Self::Import(page) => page.clone().into(),
             Self::Export(page) => page.clone().into(),
             Self::Settings(page) => page.clone().into(),
+            Self::Setup(page) => page.clone().into(),
         }
     }
 
@@ -71,6 +74,7 @@ impl Page {
             Self::Import(page) => page.update(cx, |page, cx| page.enter(window, cx)),
             Self::Export(page) => page.update(cx, |page, cx| page.enter(window, cx)),
             Self::Settings(page) => page.update(cx, |page, cx| page.enter(window, cx)),
+            Self::Setup(page) => page.update(cx, |page, cx| page.enter(window, cx)),
         }
     }
 }
@@ -144,6 +148,7 @@ impl Shell {
         };
         this.attach(window, cx);
         this.focus_list(window, cx);
+        this.start_setup(window, cx);
         this
     }
 
@@ -559,6 +564,11 @@ impl Shell {
             PageEvent::Focus => {}
             PageEvent::Close => self.close_page(window, cx),
             PageEvent::Quit => self.quit(window, cx),
+            PageEvent::Import => self.import(Vec::new(), window, cx),
+            PageEvent::RunSetup => {
+                self.pages.clear();
+                self.open_setup(window, cx);
+            }
             PageEvent::Imported { names, done } => {
                 // Whoever imports a tunnel wants to see it.
                 self.unhide(names, cx);
@@ -617,6 +627,17 @@ impl Shell {
         self.open_page(&settings, Page::Settings(settings.clone()), window, cx);
     }
 
+    fn start_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.preferences.read(cx).get().setup_done {
+            self.open_setup(window, cx);
+        }
+    }
+
+    fn open_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let setup = cx.new(|cx| Setup::new(self.store.clone(), self.preferences.clone(), cx));
+        self.open_page(&setup, Page::Setup(setup.clone()), window, cx);
+    }
+
     /// To be called for tunnels that the user just stored.
     fn unhide(&mut self, names: &[SharedString], cx: &mut Context<Self>) {
         let names = names.iter().map(|name| name.to_string()).collect();
@@ -644,6 +665,7 @@ impl Shell {
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((page, _)) = self.pages.last() {
             match page.clone() {
+                Page::Setup(setup) => setup.update(cx, |setup, cx| setup.back(window, cx)),
                 Page::Import(importer) if importer.read(cx).is_storing() => {}
                 Page::Export(exporter) if exporter.read(cx).is_writing() => {}
                 _ => self.close_page(window, cx),

@@ -14,6 +14,7 @@ mod page;
 mod preferences;
 mod selection;
 mod settings;
+mod setup;
 mod shell;
 mod state;
 mod syntax;

@@ -1,4 +1,4 @@
-//! What import, export and settings have in common: they cover the window until they are
+//! What import, export, settings and setup have in common: they cover the window until they are
 //! closed, with a title above and the actions below.
 
 use crate::actions::Back;
@@ -30,11 +30,14 @@ pub enum PageEvent {
     Focus,
     /// The user wanted to quit, and now it is possible.
     Quit,
+    /// The user wants to import files.
+    Import,
     /// These tunnels were stored. If that was all, the page is `done`.
     Imported {
         names: Vec<SharedString>,
         done: bool,
     },
+    RunSetup,
 }
 
 pub fn page(title: impl Into<SharedString>, closable: bool, content: impl IntoElement, cx: &App) -> Div {

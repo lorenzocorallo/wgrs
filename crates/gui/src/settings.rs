@@ -1,4 +1,4 @@
-//! The settings page.
+//! The settings page, and the choices that the setup shows as well.
 
 use crate::{
     page::{PageEvent, column, page},
@@ -19,7 +19,7 @@ use wgrs_common::settings::Theme;
 
 const THEMES: [Theme; 3] = [Theme::Dark, Theme::Light, Theme::System];
 
-fn theme_choice(preferences: &Entity<Preferences>, cx: &App) -> AnyElement {
+pub fn theme_choice(preferences: &Entity<Preferences>, cx: &App) -> AnyElement {
     let current = preferences.read(cx).get().theme;
     let selected = THEMES.iter().position(|theme| *theme == current);
     let preferences = preferences.clone();
@@ -31,7 +31,7 @@ fn theme_choice(preferences: &Entity<Preferences>, cx: &App) -> AnyElement {
     .into_any_element()
 }
 
-fn tray_switch(preferences: &Entity<Preferences>, cx: &App) -> AnyElement {
+pub fn tray_switch(preferences: &Entity<Preferences>, cx: &App) -> AnyElement {
     let on = preferences.read(cx).get().tray;
     let preferences = preferences.clone();
     Switch::new("tray")
@@ -47,7 +47,7 @@ fn tray_switch(preferences: &Entity<Preferences>, cx: &App) -> AnyElement {
 }
 
 /// A setting with its explanation on the left and its control on the right.
-fn setting(
+pub fn setting(
     label: impl Into<SharedString>,
     text: impl Into<SharedString>,
     control: AnyElement,
@@ -137,6 +137,12 @@ impl SettingsPage {
 
 impl Render for SettingsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let setup = Button::new("setup")
+            .outline()
+            .small()
+            .label("Run setup")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(PageEvent::RunSetup)))
+            .into_any_element();
         let version =
             format!("wgrs {}, free software under the GPL-3.0-only licence", env!("CARGO_PKG_VERSION"));
         let content = v_flex()
@@ -153,6 +159,7 @@ impl Render for SettingsPage {
                 cx,
             ))
             .child(self.hidden(cx))
+            .child(setting("Setup", "Go through the first steps again.", setup, cx))
             .child(div().py_4().text_xs().text_color(cx.theme().muted_foreground).child(version));
         let content =
             div().id("settings").size_full().overflow_y_scrollbar().child(column().py_2().child(content));

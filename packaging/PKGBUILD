@@ -1,0 +1,67 @@
+# Maintainer: Lorenzo Corallo <lorenzo.corallo@outlook.it>
+#
+# To package the commits of a local checkout instead of GitHub's:
+#   WGRS_SOURCE=git+file:///path/to/wgrs#branch=my-branch makepkg
+pkgname=wgrs-git
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Fast WireGuard client with a tray icon for Wayland desktops'
+arch=(x86_64)
+url=https://github.com/lorenzocorallo/wgrs
+license=(GPL-3.0-only)
+depends=(
+  dbus
+  fontconfig
+  glibc
+  hicolor-icon-theme
+  libgcc
+  libxkbcommon
+  polkit
+  systemd
+  vulkan-driver
+  vulkan-icd-loader
+  wayland
+  wireguard-tools
+)
+makedepends=(cargo git)
+optdepends=(
+  'openresolv: DNS settings of tunnels'
+  'systemd-resolvconf: DNS settings of tunnels, with systemd-resolved'
+  'xdg-desktop-portal: file dialogs, also needs the backend for your desktop'
+  'hyprpolkitagent: password prompts, or any other polkit agent'
+)
+provides=(wgrs)
+conflicts=(wgrs)
+# Cargo does its own link time optimisation, and the binaries are already stripped.
+options=(!lto !debug)
+source=("wgrs::${WGRS_SOURCE:-git+$url.git}")
+sha256sums=(SKIP)
+
+pkgver() {
+  cd wgrs
+  local version
+  version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+  printf '%s.r%s.g%s' "$version" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd wgrs
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd wgrs
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --workspace
+}
+
+check() {
+  cd wgrs
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --release --workspace
+}
+
+package() {
+  cd wgrs
+  CARGO_TARGET_DIR=target DESTDIR=$pkgdir packaging/install.sh
+}

@@ -1,0 +1,15 @@
+[Unit]
+Description=Tray icon of wgrs
+Documentation=https://github.com/lorenzocorallo/wgrs
+PartOf=graphical-session.target
+After=graphical-session.target
+# Turning the setting off and on again quickly must not count as failing. RestartSec limits real failures.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/wgrs-tray
+Restart=on-failure
+RestartSec=5
+# Windows opened from the tray outlive it. They would also inherit any sandboxing, so there is none.
+KillMode=process

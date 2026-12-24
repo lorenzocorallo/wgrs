@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=wgrs
+GenericName=WireGuard Client
+Comment=Connect and manage WireGuard tunnels
+Icon=io.github.lorenzocorallo.wgrs
+Exec=wgrs %F
+Terminal=false
+Categories=Network;
+Keywords=WireGuard;VPN;tunnel;wg;
+SingleMainWindow=true
+Actions=import;
+
+[Desktop Action import]
+Name=Import Tunnels
+Exec=wgrs --import

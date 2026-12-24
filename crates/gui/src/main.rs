@@ -17,9 +17,20 @@ mod traffic;
 mod widgets;
 
 use gpui_kit::{AppContext as _, WindowDecorations, WindowOptions, px, size};
+use std::{
+    env,
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    process::{self, ExitCode},
+};
 use wgrs_common::settings::{self, Settings};
 
-fn main() {
+fn main() -> ExitCode {
+    if let Err(error) = find_display() {
+        eprintln!("wgrs: {error}");
+        return ExitCode::FAILURE;
+    }
+
     let fonts = theme::Fonts::detect();
     let settings = Settings::load();
     gpui_kit::application().with_assets(theme::Icons).run(move |cx| {
@@ -45,9 +56,24 @@ fn main() {
         cx.spawn(async move |_| {
             if let Err(error) = window.await {
                 eprintln!("wgrs: could not open a window: {error}");
-                std::process::exit(1);
+                process::exit(1);
             }
         })
         .detach();
     });
+    ExitCode::SUCCESS
+}
+
+/// The toolkit panics if it cannot connect.
+fn find_display() -> Result<(), String> {
+    if env::var_os("WAYLAND_SOCKET").is_some() {
+        return Ok(());
+    }
+    let Some(display) = env::var_os("WAYLAND_DISPLAY").filter(|display| !display.is_empty()) else {
+        return Err("there is no Wayland display (WAYLAND_DISPLAY is not set)".into());
+    };
+    let socket = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").unwrap_or_default()).join(&display);
+    UnixStream::connect(&socket)
+        .map(drop)
+        .map_err(|error| format!("cannot connect to the Wayland display {}: {error}", socket.display()))
 }

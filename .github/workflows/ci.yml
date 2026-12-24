@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # The target distribution. It also has the wg-quick that the config parser is tested against.
+    container: archlinux:base-devel
+    steps:
+      - name: Install packages
+        run: >
+          pacman -Syu --noconfirm --needed git rustup wireguard-tools
+          fontconfig freetype2 libxkbcommon vulkan-icd-loader wayland desktop-file-utils
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Make sure that the test against wg-quick is not skipped
+        run: test -f /usr/bin/wg-quick
+      - run: cargo test --workspace --locked
+      - run: cargo build --workspace --release --locked
+      - name: Check the packaging
+        run: |
+          DESTDIR=$RUNNER_TEMP/root packaging/install.sh
+          desktop-file-validate packaging/user/*.desktop
+
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Advisories, licenses and sources, see deny.toml.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5

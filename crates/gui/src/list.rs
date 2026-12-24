@@ -4,7 +4,7 @@ use crate::{
     actions::*,
     selection::Selection,
     state::{Phase, Status, Store, Tunnel},
-    widgets::{is_narrow, phase_color, status_dot},
+    widgets::{is_narrow, phase_color, revive, status_dot},
 };
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
@@ -114,6 +114,11 @@ impl TunnelList {
             filter.focus(window, cx);
             filter.select_all(window, cx);
         });
+    }
+
+    /// See [`revive`].
+    pub fn moved(&self, window: &mut Window, cx: &mut Context<Self>) {
+        revive(&self.filter, window, cx);
     }
 
     fn matches(&self, tunnel: &Tunnel, cx: &App) -> bool {

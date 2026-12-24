@@ -231,6 +231,14 @@ impl Importer {
         self.storing
     }
 
+    pub fn is_busy(&self) -> bool {
+        self.storing || self.asking || self.reading > 0
+    }
+
+    pub fn inputs(&self) -> [Entity<InputState>; 2] {
+        [self.path.clone(), self.passphrase.clone()]
+    }
+
     /// Puts the focus where the work is.
     pub fn enter(&self, window: &mut Window, cx: &mut Context<Self>) {
         let input = if !self.locked.is_empty() {

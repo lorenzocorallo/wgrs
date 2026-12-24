@@ -9,7 +9,7 @@ use crate::{
     format,
     state::Store,
     syntax::{self, Mark, Marks},
-    widgets::{Tone, banner, is_narrow, literal},
+    widgets::{Tone, banner, is_narrow, literal, revive},
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, Hsla,
@@ -225,6 +225,12 @@ impl Editor {
         };
         this.check_text(Duration::ZERO, window, cx);
         this
+    }
+
+    /// See [`revive`].
+    pub fn moved(&self, window: &mut Window, cx: &mut Context<Self>) {
+        revive(&self.name, window, cx);
+        self.text.update(cx, |text, cx| text.focus(window, cx));
     }
 
     pub fn is_dirty(&self, cx: &App) -> bool {

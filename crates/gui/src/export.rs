@@ -122,6 +122,10 @@ impl Exporter {
         }
     }
 
+    pub fn inputs(&self) -> [Entity<InputState>; 3] {
+        [self.passphrase.clone(), self.repeated.clone(), self.path.clone()]
+    }
+
     pub fn enter(&self, window: &mut Window, cx: &mut Context<Self>) {
         let input = match self.stage {
             Stage::Asking if !self.open => &self.passphrase,
@@ -133,6 +137,10 @@ impl Exporter {
 
     pub fn is_writing(&self) -> bool {
         matches!(self.stage, Stage::Writing)
+    }
+
+    pub fn is_busy(&self) -> bool {
+        matches!(self.stage, Stage::InDialog | Stage::Reading | Stage::Writing)
     }
 
     /// Quits once the file is complete. Ending the process earlier would leave a part of it behind.

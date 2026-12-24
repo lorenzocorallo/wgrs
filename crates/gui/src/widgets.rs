@@ -2,12 +2,14 @@
 
 use crate::state::Phase;
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, FontFeatures, Hsla, IntoElement, ParentElement as _, Pixels,
+    AnyElement, App, Div, ElementId, Entity, FontFeatures, Hsla, IntoElement, ParentElement as _, Pixels,
     SharedString, Styled as _, Window,
     component::{
         ActiveTheme as _, Icon, IconName, StyledExt as _,
         button::{Toggle, ToggleGroup, ToggleVariants as _},
-        h_flex, v_flex,
+        h_flex,
+        input::InputState,
+        v_flex,
     },
     div,
     prelude::FluentBuilder as _,
@@ -130,4 +132,10 @@ pub fn segmented<const N: usize>(
                 on_select(index, window, cx);
             }
         })
+}
+
+/// Inputs learn about the focus from the window they were created in, and show no caret without it.
+/// Focusing them from here makes up for that.
+pub fn revive(input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+    input.update(cx, |input, cx| input.focus(window, cx));
 }

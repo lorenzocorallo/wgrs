@@ -3,6 +3,7 @@
 
 use crate::{
     actions::*,
+    cli::Request,
     details::{Details, DetailsEvent},
     editor::{Editor, EditorEvent, Stored},
     export::Exporter,
@@ -15,7 +16,7 @@ use crate::{
     setup::Setup,
     state::{Notice, Status, Store},
     theme,
-    widgets::{LIST_WIDTH, is_narrow, message_page},
+    widgets::{LIST_WIDTH, is_narrow, message_page, revive},
 };
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Context, Entity, EntityId, EventEmitter, ExternalPaths,
@@ -34,7 +35,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use std::{path::PathBuf, slice};
+use std::{mem, path::PathBuf, slice};
 
 /// What to do once the user gave up the changes in the editor.
 #[derive(Clone)]
@@ -45,6 +46,17 @@ enum Leave {
     Select(Selection),
     New,
     Window,
+}
+
+/// What a dialog is asking.
+#[derive(Clone)]
+enum Question {
+    Discard(Leave),
+    /// Closing the window although a call is running that nobody will hear the answer of.
+    CloseEarly,
+    Delete(Vec<SharedString>),
+    /// Nothing, it only tells.
+    Shortcuts,
 }
 
 #[derive(Clone)]
@@ -77,7 +89,19 @@ impl Page {
             Self::Setup(page) => page.update(cx, |page, cx| page.enter(window, cx)),
         }
     }
+
+    fn moved(&self, window: &mut Window, cx: &mut App) {
+        let inputs = match self {
+            Self::Import(page) => page.read(cx).inputs().to_vec(),
+            Self::Export(page) => page.read(cx).inputs().to_vec(),
+            Self::Settings(_) | Self::Setup(_) => Vec::new(),
+        };
+        inputs.iter().for_each(|input| revive(input, window, cx));
+    }
 }
+
+/// Identifies a message.
+struct ByTitle;
 
 pub struct Shell {
     preferences: Entity<Preferences>,
@@ -95,13 +119,24 @@ pub struct Shell {
     content_open: bool,
     /// Keeps shortcuts working when nothing else has the focus.
     focus: FocusHandle,
+    question: Option<Question>,
+    /// Messages that the user did not close yet, and the number of the last one.
+    unread: Vec<(u64, Notice)>,
+    last_notice: u64,
+    /// What had the focus in the window that this view is about to leave.
+    focused: Option<FocusHandle>,
     _subscriptions: Vec<Subscription>,
     /// End with the window.
     _window_subscriptions: Vec<Subscription>,
 }
 
 impl Shell {
-    pub fn new(preferences: Entity<Preferences>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        preferences: Entity<Preferences>,
+        request: Request,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let store = cx.new(|cx| Store::new(preferences.clone(), cx));
         let list = cx.new(|cx| TunnelList::new(store.clone(), window, cx));
         let details = cx.new(|cx| Details::new(store.clone(), cx));
@@ -123,6 +158,13 @@ impl Shell {
                 DetailsEvent::Edit => this.edit(window, cx),
             }),
         ];
+        // Messages are outside of this view, so only the application hears a key while one has the focus.
+        let this = cx.weak_entity();
+        App::on_action(cx, move |_: &CloseMessage, cx| {
+            if !this.update(cx, |this, cx| this.close_message(cx)).unwrap_or(false) {
+                cx.propagate();
+            }
+        });
         // Starting the tray is not worth waiting for.
         let tray = preferences.downgrade();
         window.on_next_frame(move |_, cx| {
@@ -143,12 +185,18 @@ impl Shell {
             opening: None,
             content_open: false,
             focus: cx.focus_handle(),
+            question: None,
+            unread: Vec::new(),
+            last_notice: 0,
+            focused: None,
             _subscriptions: subscriptions,
             _window_subscriptions: Vec::new(),
         };
         this.attach(window, cx);
         this.focus_list(window, cx);
         this.start_setup(window, cx);
+        // On top of the setup, which goes on afterwards.
+        this.accept(request, window, cx);
         this
     }
 
@@ -180,6 +228,62 @@ impl Shell {
         theme::update(self.preferences.read(cx).get().theme, window, cx);
     }
 
+    /// To be called before moving to another window.
+    pub fn remember_focus(&mut self, window: &Window, cx: &App) {
+        self.focused = window.focused(cx);
+    }
+
+    /// To be called in the new window. Dialogs and messages belong to a window, so they have to be
+    /// opened again.
+    pub fn moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.attach(window, cx);
+        self.list.update(cx, |list, cx| list.moved(window, cx));
+        if let Some((editor, _)) = &self.editor {
+            editor.update(cx, |editor, cx| editor.moved(window, cx));
+        }
+        for (page, _) in &self.pages {
+            page.moved(window, cx);
+        }
+        let focused = self.focused.take();
+        match (self.question.take(), focused) {
+            (None, Some(focused)) => focused.focus(window, cx),
+            (question, _) => {
+                self.restore_focus(window, cx);
+                if let Some(question) = question {
+                    // The toolkit knows the window only after this.
+                    cx.defer_in(window, |this, window, cx| this.ask(question, window, cx));
+                }
+            }
+        }
+        self.leave_confirm(window, cx);
+        let unread = mem::take(&mut self.unread);
+        cx.defer_in(window, |this, window, cx| {
+            for (_, notice) in unread {
+                this.notify(notice, window, cx);
+            }
+        });
+    }
+
+    /// Whether an answer is on its way that somebody waits for in this window.
+    pub fn is_busy(&self, cx: &App) -> bool {
+        self.is_storing(cx)
+            || self.opening.is_some()
+            || self.store.read(cx).is_busy()
+            || self.preferences.read(cx).is_storing()
+            || self.pages.iter().any(|(page, _)| match page {
+                Page::Import(importer) => importer.read(cx).is_busy(),
+                Page::Export(exporter) => exporter.read(cx).is_busy(),
+                Page::Settings(_) | Page::Setup(_) => false,
+            })
+    }
+
+    /// Does what wgrs was started for.
+    pub fn accept(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
+        if request.import || !request.files.is_empty() {
+            self.import(request.files, window, cx);
+        }
+    }
+
     fn on_notice(&mut self, _: &Entity<Store>, notice: &Notice, window: &mut Window, cx: &mut Context<Self>) {
         let details_visible =
             self.pages.is_empty() && self.editor.is_none() && (self.content_open || !is_narrow(window));
@@ -191,25 +295,34 @@ impl Shell {
     }
 
     fn notify(&mut self, notice: Notice, window: &mut Window, cx: &mut Context<Self>) {
-        struct ByTitle;
         let notification = match notice.quiet {
             true => Notification::info(notice.text.clone()),
             false => Notification::error(notice.text.clone()),
         };
-        // The same thing failing again replaces the first message.
-        let notification = notification.title(notice.title.clone()).id1::<ByTitle>(notice.title.clone());
+        self.last_notice += 1;
+        let number = self.last_notice;
+        let this = cx.weak_entity();
+        let notification = notification
+            .title(notice.title.clone())
+            // The same thing failing again replaces the first message.
+            .id1::<ByTitle>(notice.title.clone())
+            .on_close(move |_, cx| {
+                let _ = this.update(cx, |this, _| this.unread.retain(|(unread, _)| *unread != number));
+            });
         let notification = if notice.stays() {
             // The toolkit's own button appears only below the mouse.
             notification.closable(false).action(|_, _, cx| {
                 Button::new("close")
                     .ghost()
                     .icon(IconName::Close)
-                    .tooltip("Close")
+                    .tooltip_with_action("Close", &CloseMessage, Some("Shell"))
                     .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx)))
             })
         } else {
             notification
         };
+        self.unread.retain(|(_, unread)| unread.title != notice.title);
+        self.unread.push((number, notice));
         window.push_notification(notification, cx);
     }
 
@@ -270,6 +383,21 @@ impl Shell {
         self.list.focus_handle(cx).focus(window, cx);
     }
 
+    /// Closes the newest of the messages on the screen that stay until then.
+    fn close_message(&mut self, cx: &mut Context<Self>) -> bool {
+        let waiting = self.unread.len().saturating_sub(cx.theme().notification.max_items);
+        let shown = &self.unread[waiting..];
+        let Some(index) = shown.iter().rposition(|(_, notice)| notice.stays()) else { return false };
+        let (_, notice) = self.unread.remove(waiting + index);
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = this.update_in(cx, |_, window, cx| {
+                window.remove_notification1::<ByTitle>(notice.title, cx);
+            });
+        });
+        true
+    }
+
     /// What had the focus is gone. Shortcuts only work from somewhere inside this view.
     fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if has_dialog(window, cx) {
@@ -317,7 +445,7 @@ impl Shell {
             return false;
         }
         if closing && self.is_storing(cx) {
-            self.ask_to_close_early(window, cx);
+            self.ask(Question::CloseEarly, window, cx);
             return false;
         }
         let Some((editor, _)) = &self.editor else { return true };
@@ -328,8 +456,21 @@ impl Shell {
         if !editor.read(cx).is_dirty(cx) {
             return true;
         }
-        self.ask_to_discard(leave, window, cx);
+        self.ask(Question::Discard(leave), window, cx);
         false
+    }
+
+    /// The toolkit delivers answers to the window that read their receiver while drawing. Without this,
+    /// one for something below a page would get lost after a move.
+    fn keep_reachable(&self, cx: &App) {
+        if let Some((editor, _)) = &self.editor {
+            editor.read(cx);
+        }
+        for (page, _) in &self.pages {
+            if let Page::Export(exporter) = page {
+                exporter.read(cx);
+            }
+        }
     }
 
     fn writing(&self, cx: &App) -> Option<Entity<Exporter>> {
@@ -339,13 +480,32 @@ impl Shell {
         })
     }
 
-    fn ask_to_discard(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
         if has_dialog(window, cx) {
             return;
         }
+        self.question = Some(question.clone());
+        match question {
+            Question::Discard(leave) => self.ask_to_discard(leave, window, cx),
+            Question::CloseEarly => self.ask_to_close_early(window, cx),
+            Question::Delete(names) => self.ask_to_delete(names, window, cx),
+            Question::Shortcuts => self.show_shortcuts(window, cx),
+        }
+    }
+
+    /// For the dialogs to call when they close.
+    fn answered(&self, cx: &Context<Self>) -> impl Fn(&mut App) + Clone + 'static {
         let this = cx.weak_entity();
+        move |cx| {
+            let _ = this.update(cx, |this, _| this.question = None);
+        }
+    }
+
+    fn ask_to_discard(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let answered = self.answered(cx);
         window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, leave) = (this.clone(), leave.clone());
+            let (this, leave, answered) = (this.clone(), leave.clone(), answered.clone());
             alert
                 .title("Discard your changes?")
                 .description("Everything that is not saved will be lost.")
@@ -353,6 +513,7 @@ impl Shell {
                 .ok_text("Discard")
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text("Keep editing")
+                .on_close(move |_, _, cx| answered(cx))
                 .on_ok(move |_, window, cx| {
                     let _ = this.update(cx, |this, cx| this.leave(leave.clone(), window, cx));
                     true
@@ -361,12 +522,10 @@ impl Shell {
     }
 
     fn ask_to_close_early(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if has_dialog(window, cx) {
-            return;
-        }
         let this = cx.weak_entity();
+        let answered = self.answered(cx);
         window.open_alert_dialog(cx, move |alert, _, _| {
-            let this = this.clone();
+            let (this, answered) = (this.clone(), answered.clone());
             alert
                 .title("Close while saving?")
                 .description(
@@ -377,6 +536,7 @@ impl Shell {
                 .ok_text("Close")
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text("Wait")
+                .on_close(move |_, _, cx| answered(cx))
                 .on_ok(move |_, window, cx| {
                     let _ = this.update(cx, |this, cx| {
                         if this.is_storing(cx) {
@@ -479,14 +639,11 @@ impl Shell {
         let mut names = self.list.read(cx).selected().to_vec();
         names.retain(|name| !self.store.read(cx).is_deleting(name));
         if !names.is_empty() && self.editor.is_none() {
-            self.ask_to_delete(names, window, cx);
+            self.ask(Question::Delete(names), window, cx);
         }
     }
 
     fn ask_to_delete(&mut self, names: Vec<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
-        if has_dialog(window, cx) {
-            return;
-        }
         let store = self.store.read(cx);
         let connected = names.iter().filter(|name| store.get(name).is_some_and(|tunnel| tunnel.info.active));
         let connected = connected.count();
@@ -509,19 +666,43 @@ impl Shell {
             count => text += &format!(" {count} of them are connected and will be disconnected."),
         }
         let store = self.store.clone();
+        let answered = self.answered(cx);
         window.open_alert_dialog(cx, move |alert, _, _| {
             let store = store.clone();
             let names = names.clone();
+            let answered = answered.clone();
             alert
                 .title(title.clone())
                 .description(text.clone())
                 .confirm()
                 .ok_text("Delete")
                 .ok_variant(ButtonVariant::Danger)
+                .on_close(move |_, _, cx| answered(cx))
                 .on_ok(move |_, _, cx| {
                     store.update(cx, |store, cx| store.delete(names.clone(), cx));
                     true
                 })
+        });
+    }
+
+    fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answered = self.answered(cx);
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let answered = answered.clone();
+            let rows = SHORTCUTS.iter().map(|(what, keys)| {
+                let keys = keys.iter().filter_map(|key| Keystroke::parse(key).ok()).map(Kbd::new);
+                h_flex()
+                    .justify_between()
+                    .py_1()
+                    .text_sm()
+                    .child(div().text_color(cx.theme().muted_foreground).child(*what))
+                    .child(h_flex().gap_1().children(keys))
+            });
+            dialog
+                .title("Keyboard shortcuts")
+                .w(px(360.))
+                .on_close(move |_, _, cx| answered(cx))
+                .child(v_flex().children(rows))
         });
     }
 
@@ -744,24 +925,6 @@ fn has_dialog(window: &mut Window, cx: &mut App) -> bool {
     window.root::<Root>().flatten().is_some() && window.has_active_dialog(cx)
 }
 
-fn show_shortcuts(window: &mut Window, cx: &mut App) {
-    if has_dialog(window, cx) {
-        return;
-    }
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let rows = SHORTCUTS.iter().map(|(what, keys)| {
-            let keys = keys.iter().filter_map(|key| Keystroke::parse(key).ok()).map(Kbd::new);
-            h_flex()
-                .justify_between()
-                .py_1()
-                .text_sm()
-                .child(div().text_color(cx.theme().muted_foreground).child(*what))
-                .child(h_flex().gap_1().children(keys))
-        });
-        dialog.title("Keyboard shortcuts").w(px(360.)).child(v_flex().children(rows))
-    });
-}
-
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let narrow = is_narrow(window);
@@ -782,7 +945,9 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Back, window, cx| this.back(window, cx)))
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
-            .on_action(cx.listener(|_, _: &ShowShortcuts, window, cx| show_shortcuts(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
+                this.ask(Question::Shortcuts, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ImportFiles, window, cx| this.import(Vec::new(), window, cx)))
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
@@ -790,6 +955,7 @@ impl Render for Shell {
             }));
         // What is below a page must not react to the keyboard.
         if let Some((page, _)) = self.pages.last() {
+            self.keep_reachable(cx);
             return shell.child(page.view().cached(full));
         }
         shell

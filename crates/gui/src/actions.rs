@@ -17,6 +17,7 @@ actions!(
         Save,
         FocusFilter,
         Back,
+        CloseMessage,
         ShowShortcuts,
         Quit,
         // In the filter field
@@ -47,11 +48,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-s", Save, shell),
         KeyBinding::new("ctrl-f", FocusFilter, shell),
         KeyBinding::new("escape", Back, shell),
+        // Comes before the one above, and leaves the key to it if there is no message.
+        KeyBinding::new("escape", CloseMessage, shell),
+        KeyBinding::new("escape", CloseMessage, None),
         KeyBinding::new("f1", ShowShortcuts, shell),
         KeyBinding::new("ctrl-q", Quit, shell),
         KeyBinding::new("delete", DeleteSelected, Some("Shell && !Editing && !Input")),
         KeyBinding::new("down", FocusList, Some("Filter > Input")),
         KeyBinding::new("escape", Back, Some("Filter")),
+        KeyBinding::new("escape", CloseMessage, Some("Filter")),
         KeyBinding::new("up", SelectPrevious, list),
         KeyBinding::new("down", SelectNext, list),
         KeyBinding::new("shift-up", ExtendPrevious, list),
@@ -80,6 +85,6 @@ pub const SHORTCUTS: [(&str, &[&str]); 14] = [
     ("Delete", &["delete"]),
     ("Save", &["ctrl-s"]),
     ("Settings", &["ctrl-,"]),
-    ("Back", &["escape"]),
+    ("Close a message or go back", &["escape"]),
     ("Quit", &["ctrl-q"]),
 ];

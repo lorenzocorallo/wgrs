@@ -196,6 +196,11 @@ impl Store {
         }
     }
 
+    /// Whether an operation is running that may fail.
+    pub fn is_busy(&self) -> bool {
+        !self.pending.is_empty() || !self.autostart.is_empty()
+    }
+
     pub fn is_deleting(&self, name: &str) -> bool {
         self.pending.get(name).is_some_and(|pending| pending.phase == Phase::Deleting)
     }

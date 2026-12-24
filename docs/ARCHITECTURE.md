@@ -50,6 +50,12 @@ The package starts the agent with every graphical session. It exits at once for 
 completed the setup or do not want the icon. Whoever changes the settings tells it with `Reload` on
 the session bus.
 
+**One window per session.** The first `wgrs` owns a name on the session bus. Later ones hand over
+their files before they load the GPU driver. A Wayland client cannot raise its window or fetch it from
+another workspace, so the first process then moves its content into a new window. Files that arrive
+this way are only shown. The button that imports them does not get the focus, because whoever is typing
+at that moment must not confirm anything.
+
 **No polling at rest.** Processes learn about interfaces coming and going from the kernel
 (`wgrs_common::links`). Traffic counters are only read while a window is visible, a tunnel is active,
 and somebody is looking at it.

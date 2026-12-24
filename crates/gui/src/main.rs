@@ -2,6 +2,7 @@
 
 mod actions;
 mod backend;
+mod cli;
 mod config_text;
 mod details;
 mod editor;
@@ -9,6 +10,7 @@ mod export;
 mod format;
 mod held_key;
 mod import;
+mod instance;
 mod list;
 mod page;
 mod preferences;
@@ -22,19 +24,32 @@ mod theme;
 mod traffic;
 mod tray;
 mod widgets;
+mod window;
 
-use gpui_kit::{AppContext as _, WindowDecorations, WindowOptions, px, size};
-use preferences::Preferences;
-use shell::Shell;
-use std::{
-    env,
-    os::unix::net::UnixStream,
-    path::PathBuf,
-    process::{self, ExitCode},
-};
-use wgrs_common::{APP_ID, settings::Settings};
+use std::{env, os::unix::net::UnixStream, path::PathBuf, process::ExitCode};
+use wgrs_common::settings::Settings;
 
 fn main() -> ExitCode {
+    let request = match cli::parse(env::args_os().skip(1)) {
+        Ok(cli::Command::Open(request)) => request,
+        Ok(cli::Command::Print(text)) => {
+            print!("{text}");
+            return ExitCode::SUCCESS;
+        }
+        Err(error) => {
+            eprintln!("wgrs: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    // All this comes before the toolkit, which loads the GPU driver.
+    let primary = match zbus::block_on(instance::claim(&request)) {
+        Ok(Some(primary)) => primary,
+        Ok(None) => return ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("wgrs: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     if let Err(error) = find_display() {
         eprintln!("wgrs: {error}");
         return ExitCode::FAILURE;
@@ -47,26 +62,7 @@ fn main() -> ExitCode {
         theme::install(settings.theme, fonts.join().expect("looking up fonts does not panic"), cx);
         actions::bind_keys(cx);
         held_key::install(cx);
-
-        let options = WindowOptions {
-            titlebar: None,
-            app_id: Some(APP_ID.into()),
-            window_decorations: Some(WindowDecorations::Server),
-            window_min_size: Some(size(px(320.), px(280.))),
-            ..Default::default()
-        };
-        let window = gpui_kit::open_window(options, cx, move |window, cx| {
-            window.set_window_title("wgrs");
-            let preferences = cx.new(|cx| Preferences::new(settings, cx));
-            cx.new(|cx| Shell::new(preferences, window, cx))
-        });
-        cx.spawn(async move |_| {
-            if let Err(error) = window.await {
-                eprintln!("wgrs: could not open a window: {error}");
-                process::exit(1);
-            }
-        })
-        .detach();
+        window::run(request, settings, primary, cx);
     });
     ExitCode::SUCCESS
 }

@@ -14,7 +14,7 @@ use zbus::fdo;
 
 /// Longest wait for calls that only read. Starting the service takes well under a second; calls
 /// that connect or ask for a password have no limit here, because the daemon and the user decide.
-const READ_TIMEOUT: Duration = Duration::from_secs(20);
+pub const READ_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Why a call failed, as far as the window reacts differently.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +67,17 @@ impl From<zbus::Error> for Failure {
     }
 }
 
+/// Waits for `call`, but not longer than `timeout`.
+pub async fn within<T>(
+    timeout: Task<()>,
+    call: impl Future<Output = Result<T, Failure>>,
+) -> Result<T, Failure> {
+    match select(pin!(call), timeout).await {
+        Either::Left((result, _)) => result,
+        Either::Right(_) => Err(Failure::Unreachable("timed out".into())),
+    }
+}
+
 /// A connection that is made on first use, and made again after it broke.
 #[derive(Clone, Default)]
 pub struct Backend(Arc<Mutex<Option<ManagerProxy<'static>>>>);
@@ -98,12 +109,7 @@ impl Backend {
     {
         let this = self.clone();
         let timeout = cx.background_executor().timer(READ_TIMEOUT);
-        cx.background_spawn(async move {
-            match select(pin!(this.run(method)), timeout).await {
-                Either::Left((result, _)) => result,
-                Either::Right(_) => Err(Failure::Unreachable("timed out".into())),
-            }
-        })
+        cx.background_spawn(async move { within(timeout, this.run(method)).await })
     }
 
     /// Yields whenever the stored tunnels changed.

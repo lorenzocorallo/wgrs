@@ -3,14 +3,17 @@
 
 use crate::{
     actions::*,
-    backend::Failure,
+    backend::{Failure, READ_TIMEOUT, within},
     format,
     list::BatchAction,
     state::{Phase, Store, Tunnel},
     traffic::Traffic,
     widgets::{Tone, banner, content_width, is_narrow, message_page, phase_color, status_dot},
 };
-use futures::channel::oneshot;
+use futures::{
+    channel::oneshot,
+    future::{Either, select},
+};
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, ListAlignment, ListState, ParentElement as _, Pixels, Render, SharedString, Styled as _,
@@ -172,13 +175,25 @@ impl Details {
             loop {
                 let started = Instant::now();
                 let Ok(call) = this.update(cx, |this, cx| {
-                    this.store.read(cx).backend.read(cx, async |manager| manager.stats().await)
+                    this.store.read(cx).backend.call(cx, async |manager| manager.stats().await)
                 }) else {
                     return;
                 };
-                let result = call.await;
+                // Every timer wakes the process up, so the one that paces the readings also notices
+                // a late answer, and only that needs another one.
+                let second = cx.background_executor().timer(Duration::from_secs(1));
+                let (result, pause) = match select(call, second).await {
+                    Either::Left((result, second)) => (result, second),
+                    Either::Right(((), call)) => {
+                        let timeout = cx.background_executor().timer(READ_TIMEOUT);
+                        (within(timeout, call).await, Task::ready(()))
+                    }
+                };
                 // Do not insist on a service that is in trouble.
-                let pause = Duration::from_secs(if result.is_ok() { 1 } else { 10 });
+                let pause = match result {
+                    Ok(_) => pause,
+                    Err(_) => cx.background_executor().timer(Duration::from_secs(10)),
+                };
                 if this.update(cx, |this, cx| this.counted(result, started, cx)).is_err() {
                     return;
                 }
@@ -191,7 +206,7 @@ impl Details {
                     })
                 });
                 let _ = frame.await;
-                cx.background_executor().timer(pause.saturating_sub(started.elapsed())).await;
+                pause.await;
                 let go_on = this.update(cx, |this, _| {
                     if !this.drawn {
                         // The next render starts it again.

@@ -57,6 +57,26 @@ fn is_hook(key: &str) -> bool {
     ["PreUp", "PostUp", "PreDown", "PostDown"].iter().any(|hook| hook.eq_ignore_ascii_case(key))
 }
 
+/// Commands that may not be what they look like: right-to-left and invisible characters are shown as they are.
+/// Returns the line, where the command is, and the code points in it that are not ASCII.
+pub fn deceptive_commands(text: &str) -> impl Iterator<Item = (usize, Range<usize>, String)> {
+    let mut next = 0;
+    text.split('\n').enumerate().filter_map(move |(number, line)| {
+        let start = next;
+        next += line.len() + 1;
+        let [(_, Token::Hook), .., (command, Token::Value)] = &tokens(line)[..] else { return None };
+        let mut characters: Vec<_> = line[command.clone()].chars().filter(|c| !c.is_ascii()).collect();
+        characters.sort();
+        characters.dedup();
+        let mut list: Vec<_> = characters.iter().map(|&c| format!("U+{:04X}", u32::from(c))).collect();
+        if list.len() > 5 {
+            list.truncate(5);
+            list.push("…".into());
+        }
+        (!list.is_empty()).then(|| (number, start + command.start..start + command.end, list.join(", ")))
+    })
+}
+
 /// Keys that may occur more than once in a section.
 fn repeats(key: &str) -> bool {
     is_hook(key) || matches!(key, "Address" | "DNS" | "AllowedIPs")
@@ -191,6 +211,16 @@ mod tests {
         // Makes the cursor visible and proves that it is a valid position.
         text.insert(edit.cursor, '|');
         text
+    }
+
+    #[test]
+    fn finds_deceptive_commands() {
+        let text =
+            "[Interface]\n# é\nPostUp = a\nDNS = é\n postup = b\u{202e}\u{200b}c\u{202e}\r\n#PostUp = é";
+        let found: Vec<_> = deceptive_commands(text).collect();
+        let [(4, span, characters)] = &found[..] else { panic!("{found:?}") };
+        assert_eq!(&text[span.clone()], "b\u{202e}\u{200b}c\u{202e}");
+        assert_eq!(characters, "U+200B, U+202E");
     }
 
     #[test]

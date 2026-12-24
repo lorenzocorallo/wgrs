@@ -37,6 +37,8 @@ use zeroize::{Zeroize as _, Zeroizing};
 const PAUSE: Duration = Duration::from_millis(150);
 /// Whoever has more problems than this has to fix some first.
 const PROBLEMS_SHOWN: usize = 50;
+/// As many as the parser reports of its own.
+const MAX_DECEPTIVE: usize = 128;
 
 pub enum EditorEvent {
     /// The user wants to leave.
@@ -97,7 +99,16 @@ fn check(text: &str) -> Checked {
         span: problem.span,
         message: problem.message.replace('`', "'").into(),
     });
-    let (remarks, problems) = problems.partition(|problem| problem.severity == Severity::Info);
+    let (remarks, mut problems): (Vec<_>, Vec<_>) =
+        problems.partition(|problem| problem.severity == Severity::Info);
+    let deceptive = config_text::deceptive_commands(text).take(MAX_DECEPTIVE);
+    problems.extend(deceptive.map(|(line, span, characters)| Problem {
+        severity: Severity::Warning,
+        line,
+        span,
+        message: format!("special characters can make this command look different: {characters}").into(),
+    }));
+    problems.sort_by_key(|problem| problem.line);
     Checked {
         problems,
         remarks,

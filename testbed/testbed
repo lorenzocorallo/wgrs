@@ -1,0 +1,53 @@
+#!/bin/bash
+# Disposable Arch machine for verifying wgrs. See `testbed/testbed help`.
+set -euo pipefail
+
+# Set WGRS_TESTBED to run several machines at once, for example one per worktree.
+name=${WGRS_TESTBED:-wgrs-testbed}
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+usage() {
+  cat <<EOF
+Usage: testbed/testbed COMMAND
+
+  up             build the image if needed and boot a fresh machine
+  down           remove the machine
+  root CMD...    run a command as root
+  user CMD...    run a command as \`tester\`: in wheel, with an active local session on seat0
+  guest CMD...   run a command as \`guest\`: not in wheel, no local session
+  copy SRC DST   copy a file or directory into the machine
+
+The machine is a container named "$name" with its own network namespace. It gets no access to
+host files, host devices or the host network. Passwords equal the user names.
+EOF
+}
+
+user_shell() {
+  local user=$1; shift
+  docker exec -i "$name" systemd-run --quiet --pipe --wait --collect --expand-environment=no --user --machine="$user@.host" -- "$@"
+}
+
+case ${1:-help} in
+  up)
+    docker image inspect wgrs-testbed >/dev/null 2>&1 || docker build -t wgrs-testbed "$here"
+    docker rm -f "$name" >/dev/null 2>&1 || true
+    docker run -d --name "$name" --hostname wgrs-testbed \
+      --cgroupns=private --security-opt writable-cgroups=true --security-opt seccomp=unconfined \
+      --cap-add SYS_ADMIN --cap-add NET_ADMIN --tmpfs /run --tmpfs /tmp \
+      --sysctl net.ipv4.conf.all.src_valid_mark=1 --sysctl net.ipv6.conf.all.disable_ipv6=0 \
+      wgrs-testbed >/dev/null
+    docker exec "$name" sh -c 'until systemctl is-system-running --wait >/dev/null 2>&1; do sleep 0.2; done'
+    # What a display manager does: a session on seat0, which polkit then treats as active and local.
+    docker exec "$name" systemd-run --quiet --unit=seat-session -p PAMName=login -p User=tester \
+      -p Environment="XDG_SEAT=seat0 XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user" sleep infinity
+    docker exec "$name" loginctl enable-linger guest
+    docker exec "$name" sh -c 'until systemctl is-active user@1000 user@1001 >/dev/null; do sleep 0.1; done'
+    ;;
+  down) docker rm -f "$name" >/dev/null ;;
+  root) shift; docker exec -i "$name" "$@" ;;
+  user) shift; user_shell tester "$@" ;;
+  guest) shift; user_shell guest "$@" ;;
+  copy) docker cp -q "$2" "$name:$3" ;;
+  help|-h|--help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

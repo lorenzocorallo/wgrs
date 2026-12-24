@@ -9,6 +9,7 @@ use crate::{
     list::{ListEvent, TunnelList},
     selection::Selection,
     state::{Notice, Status, Store},
+    theme,
     widgets::{LIST_WIDTH, is_narrow, message_page},
 };
 use gpui_kit::{
@@ -78,6 +79,8 @@ impl Shell {
                 }
             }),
         ];
+        subscriptions.push(cx.observe_window_bounds(window, |_, window, cx| theme::fit(window, cx)));
+        theme::fit(window, cx);
         let lost = cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx));
         subscriptions.push(lost);
         let this = cx.weak_entity();
@@ -99,10 +102,8 @@ impl Shell {
 
     fn on_notice(&mut self, _: &Entity<Store>, notice: &Notice, window: &mut Window, cx: &mut Context<Self>) {
         let details_visible = self.editor.is_none() && (self.content_open || !is_narrow(window));
-        let shown_there = notice
-            .about
-            .as_ref()
-            .is_some_and(|name| details_visible && self.details.read(cx).shows_only(name));
+        let shown_there =
+            matches!(&notice.about[..], [name] if details_visible && self.details.read(cx).shows_only(name));
         if !shown_there {
             notify(notice, window, cx);
         }
@@ -451,15 +452,25 @@ impl Shell {
 
 fn notify(notice: &Notice, window: &mut Window, cx: &mut App) {
     struct ByTitle;
-    let notification = if notice.quiet {
-        Notification::info(notice.text.clone())
-    } else {
-        // Errors stay until they are read.
-        Notification::error(notice.text.clone()).autohide(false)
+    let notification = match notice.quiet {
+        true => Notification::info(notice.text.clone()),
+        false => Notification::error(notice.text.clone()),
     };
     // The same thing failing again replaces the first message.
-    window
-        .push_notification(notification.title(notice.title.clone()).id1::<ByTitle>(notice.title.clone()), cx);
+    let notification = notification.title(notice.title.clone()).id1::<ByTitle>(notice.title.clone());
+    let notification = if notice.stays() {
+        // The toolkit's own button appears only below the mouse.
+        notification.closable(false).action(|_, _, cx| {
+            Button::new("close")
+                .ghost()
+                .icon(IconName::Close)
+                .tooltip("Close")
+                .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx)))
+        })
+    } else {
+        notification
+    };
+    window.push_notification(notification, cx);
 }
 
 fn show_shortcuts(window: &mut Window, cx: &mut App) {

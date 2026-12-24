@@ -85,8 +85,8 @@ pub enum Status {
 pub struct Notice {
     pub title: SharedString,
     pub text: SharedString,
-    /// The one tunnel whose details show the same message.
-    pub about: Option<SharedString>,
+    /// The tunnels that go on showing this failure in the list and in their details.
+    pub about: Vec<SharedString>,
     /// Not an error: the user decided against it.
     pub quiet: bool,
 }
@@ -94,7 +94,12 @@ pub struct Notice {
 impl Notice {
     pub fn new(title: impl Into<SharedString>, failure: &Failure) -> Self {
         let quiet = *failure == Failure::NotAuthorized;
-        Self { title: title.into(), text: failure.message().into(), about: None, quiet }
+        Self { title: title.into(), text: failure.message().into(), about: Vec::new(), quiet }
+    }
+
+    /// Errors stay on the screen until they are read, here or in the list.
+    pub fn stays(&self) -> bool {
+        !self.quiet && self.about.is_empty()
     }
 }
 
@@ -421,20 +426,19 @@ impl Store {
 }
 
 fn failed_notice(doing: &str, failed: &[(SharedString, SharedString)], total: usize) -> Option<Notice> {
-    let (title, text, about) = match failed {
+    let (title, text) = match failed {
         [] => return None,
-        [(name, error)] => {
-            // Only this failure stays on screen in the details.
-            let about = (doing == "connect").then(|| name.clone());
-            (format!("Could not {doing} {name}"), error.clone(), about)
-        }
+        [(name, error)] => (format!("Could not {doing} {name}"), error.clone()),
         _ => {
             let names: Vec<_> = failed.iter().take(5).map(|(name, _)| name.as_str()).collect();
             let more = if failed.len() > names.len() { ", …" } else { "" };
             let title = format!("Could not {doing} {} of {total} tunnels", failed.len());
-            (title, format!("{}{more}", names.join(", ")).into(), None)
+            (title, format!("{}{more}", names.join(", ")).into())
         }
     };
+    // Only these failures are remembered, see `Store::failures`.
+    let failed = failed.iter().filter(|_| doing == "connect");
+    let about = failed.map(|(name, _)| name.clone()).collect();
     Some(Notice { title: title.into(), text, about, quiet: false })
 }
 
@@ -464,7 +468,7 @@ fn watch_links(cx: &mut Context<Store>) -> Task<()> {
                 Err(error) => cx.emit(Notice {
                     title: "Changes made by other programs are not noticed".into(),
                     text: error.into(),
-                    about: None,
+                    about: Vec::new(),
                     quiet: false,
                 }),
             });

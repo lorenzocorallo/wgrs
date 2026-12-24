@@ -74,8 +74,22 @@ pub fn install(choice: settings::Theme, fonts: Fonts, cx: &mut App) {
         theme.cursor_blink = CursorBlink::steady();
         // Out of the way of the buttons, which are at the top.
         theme.notification.placement = Anchor::BottomRight;
-        theme.notification.width = px(340.);
     });
+}
+
+/// Keeps messages inside a narrow window, and lets them cover no more than about half of a low one.
+/// Those that have to wait appear when a newer one is closed.
+pub fn fit(window: &Window, cx: &mut App) {
+    let settings = &Theme::global(cx).notification;
+    let size = window.viewport_size();
+    let width = px(340.).min(size.width - settings.margins.left - settings.margins.right);
+    let count = ((size.height / px(200.)) as usize).clamp(1, 3);
+    if (settings.width, settings.max_items) != (width, count) {
+        Theme::update(cx, |theme| {
+            theme.notification.width = width;
+            theme.notification.max_items = count;
+        });
+    }
 }
 
 /// Follows the desktop when the user chose that.

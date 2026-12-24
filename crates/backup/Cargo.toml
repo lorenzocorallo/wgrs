@@ -8,7 +8,13 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-
+age.workspace = true
+getrandom.workspace = true
+rustix.workspace = true
+thiserror.workspace = true
+wgrs-core.workspace = true
+zeroize.workspace = true
+zip.workspace = true
 
 [lints]
 workspace = true

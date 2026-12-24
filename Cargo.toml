@@ -14,6 +14,7 @@ wgrs-core = { path = "crates/core" }
 wgrs-common = { path = "crates/common" }
 wgrs-backup = { path = "crates/backup" }
 
+age = { version = "0.13", default-features = false }
 anyhow = "1"
 base64ct = { version = "1.8", features = ["alloc"] }
 curve25519-dalek = { version = "5.1", default-features = false, features = ["zeroize"] }
@@ -26,6 +27,7 @@ thiserror = "2"
 # zbus 5, not 6: ksni is on 5, so the resident tray agent links a single D-Bus stack.
 zbus = { version = "5.19", default-features = false, features = ["async-io"] }
 zeroize = { version = "1.8", features = ["derive"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

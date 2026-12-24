@@ -9,7 +9,7 @@ use crate::{
     widgets::{Tone, banner, segmented},
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
     component::{
@@ -36,7 +36,7 @@ use wgrs_common::dbus::NamedConfig;
 use wgrs_core::TunnelName;
 use zeroize::{Zeroize as _, Zeroizing};
 
-/// The content of a file, kept until its passphrase is known.
+/// The content of a file.
 struct Source {
     file: String,
     bytes: Zeroizing<Vec<u8>>,
@@ -53,8 +53,8 @@ struct Row {
     problem: Option<SharedString>,
     /// Why importing it failed.
     failure: Option<SharedString>,
-    /// It was in a request that the service refused as a whole. So if it is missing in the next one,
-    /// that may be to import it later.
+    /// That it is not checked does not mean that the user refused it. It came from outside later than the
+    /// others, or it was in a request that the service refused as a whole.
     postponed: bool,
 }
 
@@ -121,6 +121,23 @@ fn unreadable(file: &str, error: &Error) -> Loaded {
     Loaded::Unreadable(Unreadable { file: file.to_owned().into(), reason })
 }
 
+/// How a file got onto the page.
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    /// The user chose it here.
+    Chosen,
+    /// Another process sent it, or it was dropped on the window.
+    Outside,
+    /// The same, but there was something on the page before.
+    Added,
+}
+
+/// An encrypted file, kept until its passphrase is known.
+struct Locked {
+    source: Arc<Source>,
+    origin: Origin,
+}
+
 /// Where the files come from, as long as there are none.
 #[derive(PartialEq)]
 enum Choosing {
@@ -139,9 +156,11 @@ pub struct Importer {
     asking: bool,
     /// Files being read, or one being decrypted.
     reading: usize,
-    /// Encrypted files. The first one is waiting for its passphrase.
-    locked: Vec<Arc<Source>>,
+    /// The first one is waiting for its passphrase.
+    locked: Vec<Locked>,
+    /// Another one for each file, so that none inherits the focus or the text.
     passphrase: Entity<InputState>,
+    _passphrase_subscription: Subscription,
     wrong_passphrase: bool,
     found: Import,
     /// Belong to the tunnels in `found`.
@@ -160,10 +179,12 @@ pub struct Importer {
     confirm: FocusHandle,
     /// The preview around its controls. No key confirms anything from there.
     preview: FocusHandle,
+    /// The user has chosen files on this page or imported some.
+    used: bool,
     /// There are files here that the user did not choose on this page. They can appear while somebody is
     /// typing, so `confirm` does not get the focus by itself until the user has pressed it once.
     from_outside: bool,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<PageEvent> for Importer {}
@@ -171,7 +192,7 @@ impl EventEmitter<PageEvent> for Importer {}
 impl Importer {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let path = cx.new(|cx| InputState::new(window, cx).placeholder("~/Downloads/tunnel.conf"));
-        let passphrase = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Passphrase"));
+        let (passphrase, passphrase_subscription) = Self::passphrase_input(window, cx);
         let subscriptions = [
             // Tunnels that come and go decide about the names.
             cx.observe(&store, |this, _, cx| this.update_names(cx)),
@@ -179,14 +200,6 @@ impl Importer {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.read_typed(cx);
                 }
-            }),
-            cx.subscribe_in(&passphrase, window, |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change if this.wrong_passphrase => {
-                    this.wrong_passphrase = false;
-                    cx.notify();
-                }
-                InputEvent::PressEnter { .. } => this.unlock(window, cx),
-                _ => {}
             }),
         ];
         Self {
@@ -197,6 +210,7 @@ impl Importer {
             reading: 0,
             locked: Vec::new(),
             passphrase,
+            _passphrase_subscription: passphrase_subscription,
             wrong_passphrase: false,
             found: Import::default(),
             rows: Vec::new(),
@@ -209,9 +223,24 @@ impl Importer {
             list: ListState::new(1, ListAlignment::Top, px(200.)),
             confirm: cx.focus_handle().tab_stop(true),
             preview: cx.focus_handle(),
+            used: false,
             from_outside: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    fn passphrase_input(window: &mut Window, cx: &mut Context<Self>) -> (Entity<InputState>, Subscription) {
+        let input = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Passphrase"));
+        let subscription =
+            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change if this.wrong_passphrase => {
+                    this.wrong_passphrase = false;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.unlock(window, cx),
+                _ => {}
+            });
+        (input, subscription)
     }
 
     /// Whether the page has to stay open for now.
@@ -229,7 +258,11 @@ impl Importer {
 
     /// Puts the focus where the work is.
     pub fn enter(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = if !self.locked.is_empty() {
+        let input = if let Some(file) = self.locked.first() {
+            let is_typing = self.passphrase.focus_handle(cx).is_focused(window);
+            if file.origin != Origin::Chosen && !is_typing {
+                return self.preview.focus(window, cx);
+            }
             &self.passphrase
         } else if self.is_empty() && self.choosing != Choosing::InDialog {
             &self.path
@@ -253,6 +286,12 @@ impl Importer {
         self.rows.is_empty() && self.unreadable.is_empty() && self.reading == 0
     }
 
+    /// Whether the user has done anything on this page. Then a click or a key may be meant for that and not
+    /// for files from outside.
+    fn is_used(&self, cx: &App) -> bool {
+        self.used || self.asking || !self.path.read(cx).value().is_empty()
+    }
+
     /// To be called before opening the file dialog. False if it is open already.
     pub fn ask(&mut self, cx: &mut Context<Self>) -> bool {
         self.choosing = Choosing::InDialog;
@@ -264,7 +303,7 @@ impl Importer {
     pub fn answered(&mut self, files: Option<Vec<PathBuf>>, cx: &mut Context<Self>) {
         self.asking = false;
         match files {
-            Some(files) if !files.is_empty() => self.read(files, cx),
+            Some(files) if !files.is_empty() => self.read(files, Origin::Chosen, cx),
             // Cancelled, or a portal that could not open a dialog, which looks the same. So do not just
             // go away.
             Some(_) if self.choosing == Choosing::InDialog => self.choose_by_hand(false, cx),
@@ -282,7 +321,7 @@ impl Importer {
     fn read_typed(&mut self, cx: &mut Context<Self>) {
         let path = self.path.read(cx).value();
         if !path.trim().is_empty() && self.reading == 0 {
-            self.read(vec![page::typed_path(&path)], cx);
+            self.read(vec![page::typed_path(&path)], Origin::Chosen, cx);
         }
     }
 
@@ -291,22 +330,25 @@ impl Importer {
         self.from_outside = true;
         // A dialog that is open now would give the focus back to the button.
         self.confirm = cx.focus_handle().tab_stop(true);
-        self.read(files, cx);
+        self.read(files, Origin::Outside, cx);
         cx.emit(PageEvent::Focus);
     }
 
     /// Adds the content of files to what is here already.
-    fn read(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn read(&mut self, files: Vec<PathBuf>, origin: Origin, cx: &mut Context<Self>) {
         let loading =
             cx.background_spawn(async move { files.iter().map(|path| load(path)).collect::<Vec<_>>() });
         self.reading += 1;
+        self.used |= origin == Origin::Chosen;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let loaded = loading.await;
             this.update(cx, |this, cx| {
                 this.reading -= 1;
+                let is_first = this.rows.is_empty() && this.unreadable.is_empty() && this.locked.is_empty();
+                let origin = if origin == Origin::Outside && !is_first { Origin::Added } else { origin };
                 for loaded in loaded {
-                    this.add(loaded);
+                    this.add(loaded, origin, cx);
                 }
                 this.update_names(cx);
                 cx.emit(PageEvent::Focus);
@@ -315,9 +357,15 @@ impl Importer {
         .detach();
     }
 
-    fn add(&mut self, loaded: Loaded) {
+    fn add(&mut self, loaded: Loaded, origin: Origin, cx: &App) {
         match loaded {
-            Loaded::Tunnels(import, rows) => {
+            Loaded::Tunnels(import, mut rows) => {
+                // The rows may be out of sight, so a click that is meant for something else must not import
+                // them. Not decided before now, because the user can start something while a file is read
+                // or waits for its passphrase.
+                if origin == Origin::Added || origin == Origin::Outside && self.is_used(cx) {
+                    rows.iter_mut().for_each(|row| (row.checked, row.postponed) = (false, row.checked));
+                }
                 self.found.tunnels.extend(import.tunnels);
                 self.rows.extend(rows);
                 self.unreadable.extend(import.skipped.into_iter().map(|skipped| Unreadable {
@@ -325,7 +373,7 @@ impl Importer {
                     file: skipped.file.into(),
                 }));
             }
-            Loaded::Locked(source) => self.locked.push(source),
+            Loaded::Locked(source) => self.locked.push(Locked { source, origin }),
             Loaded::Unreadable(unreadable) => self.unreadable.push(unreadable),
         }
     }
@@ -335,7 +383,7 @@ impl Importer {
         if passphrase.is_empty() || self.reading > 0 || self.locked.is_empty() {
             return;
         }
-        let source = self.locked[0].clone();
+        let source = self.locked[0].source.clone();
         let opening = cx.background_spawn(async move { open(&source, Some(&passphrase)) });
         self.reading += 1;
         cx.notify();
@@ -345,8 +393,8 @@ impl Importer {
                 this.reading -= 1;
                 match loaded {
                     Some(loaded) => {
-                        this.locked.remove(0);
-                        this.add(loaded);
+                        let file = this.locked.remove(0);
+                        this.add(loaded, file.origin, cx);
                         this.forget_passphrase(window, cx);
                     }
                     None => {
@@ -362,8 +410,8 @@ impl Importer {
     }
 
     fn skip_locked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let source = self.locked.remove(0);
-        self.add(unreadable(&source.file, &Error::PassphraseNeeded));
+        let Locked { source, origin } = self.locked.remove(0);
+        self.add(unreadable(&source.file, &Error::PassphraseNeeded), origin, cx);
         self.forget_passphrase(window, cx);
         self.update_names(cx);
         cx.emit(PageEvent::Focus);
@@ -371,7 +419,7 @@ impl Importer {
 
     fn forget_passphrase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.wrong_passphrase = false;
-        self.passphrase.update(cx, |input, cx| input.set_value("", window, cx));
+        (self.passphrase, self._passphrase_subscription) = Self::passphrase_input(window, cx);
     }
 
     fn update_names(&mut self, cx: &mut Context<Self>) {
@@ -444,6 +492,7 @@ impl Importer {
             Ok((result?, tunnels))
         });
         self.storing = true;
+        self.used = true;
         self.from_outside = false;
         self.failure = None;
         self.stored.clear();
@@ -602,7 +651,7 @@ impl Importer {
             );
         let content =
             column().pt_6().child(v_flex().gap_4().children(self.stored_message(cx)).child(content));
-        page("Import tunnels", true, content, cx).child(footer(actions, cx))
+        page("Import tunnels", true, content.track_focus(&self.preview), cx).child(footer(actions, cx))
     }
 
     fn row(&self, row: usize, cx: &mut Context<Self>) -> Div {
@@ -838,7 +887,7 @@ pub fn count(names: &[SharedString]) -> String {
 impl Render for Importer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.locked.first() {
-            Some(source) => self.passphrase_page(source.file.clone().into(), cx),
+            Some(file) => self.passphrase_page(file.source.file.clone().into(), cx),
             None if !self.rows.is_empty() || !self.unreadable.is_empty() => self.preview_page(cx),
             None if self.reading > 0 => {
                 let content = column().pt_6().text_sm().child("Reading…").track_focus(&self.preview);

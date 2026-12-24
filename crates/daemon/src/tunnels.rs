@@ -1,0 +1,272 @@
+//! Bringing tunnels up and down.
+//!
+//! systemd's view and the kernel's can differ, because `wg-quick` and `ip` can be used in a
+//! terminal. The interface is the truth, the unit is only the means.
+
+use crate::{
+    store,
+    systemd::{self, Systemd, UnitState, error_text},
+};
+use async_lock::{Mutex, MutexGuardArc};
+use event_listener::Event;
+use futures_lite::future;
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeSet, HashMap},
+    fs,
+    rc::{Rc, Weak},
+    sync::Arc,
+    time::Duration,
+};
+use wgrs_common::links;
+use wgrs_core::TunnelName;
+
+/// How long the interface may take to come up. `wg-quick@.service` retries forever when a host name
+/// does not resolve.
+const CONNECT_DEADLINE: Duration = Duration::from_secs(25);
+
+pub struct Tunnels {
+    pub systemd: Systemd,
+    slots: RefCell<HashMap<TunnelName, Weak<Slot>>>,
+    /// Held while a full-tunnel config comes up. `wg-quick` picks a free routing table without
+    /// locking, so two of them at the same time can pick the same one.
+    full_tunnel: Mutex<()>,
+    /// What this process is bringing up, and would give up on. `None` once it leaves.
+    starting: RefCell<Option<BTreeSet<TunnelName>>>,
+}
+
+/// Makes operations on one tunnel wait for each other.
+#[derive(Default)]
+struct Slot {
+    lock: Arc<Mutex<()>>,
+    /// Counts the requests that made connecting pointless.
+    interruptions: Cell<u64>,
+    interrupted: Event,
+}
+
+/// The right to change one tunnel.
+pub struct Turn {
+    slot: Rc<Slot>,
+    /// `Slot::interruptions` when the request arrived.
+    interruptions: u64,
+    _guard: MutexGuardArc<()>,
+}
+
+enum Attempt {
+    Done(zbus::Result<()>),
+    Interrupted,
+    TimedOut,
+}
+
+/// Whether there is a WireGuard interface with this name, even if it is only half configured.
+pub fn exists(name: &TunnelName) -> bool {
+    let uevent = fs::read_to_string(format!("/sys/class/net/{name}/uevent"));
+    uevent.is_ok_and(|uevent| uevent.lines().any(|line| line == "DEVTYPE=wireguard"))
+}
+
+fn is_active(name: &TunnelName) -> bool {
+    links::active().is_ok_and(|active| active.contains(name.as_str()))
+}
+
+impl Slot {
+    fn interrupt(&self) {
+        self.interruptions.set(self.interruptions.get() + 1);
+        self.interrupted.notify(usize::MAX);
+    }
+
+    /// Returns once somebody interrupted what was requested when the count was `since`.
+    async fn interrupted(&self, since: u64) {
+        while self.interruptions.get() == since {
+            self.interrupted.listen().await;
+        }
+    }
+}
+
+impl Tunnels {
+    pub fn new(systemd: Systemd) -> Self {
+        Self {
+            systemd,
+            slots: RefCell::default(),
+            full_tunnel: Mutex::new(()),
+            starting: RefCell::new(Some(BTreeSet::new())),
+        }
+    }
+
+    fn slot(&self, name: &TunnelName) -> Rc<Slot> {
+        let mut slots = self.slots.borrow_mut();
+        slots.retain(|_, slot| slot.strong_count() > 0);
+        if let Some(slot) = slots.get(name).and_then(Weak::upgrade) {
+            return slot;
+        }
+        let slot = Rc::new(Slot::default());
+        slots.insert(name.clone(), Rc::downgrade(&slot));
+        slot
+    }
+
+    /// Waits until nothing else happens to the tunnel.
+    pub async fn turn(&self, name: &TunnelName) -> Turn {
+        let slot = self.slot(name);
+        let interruptions = slot.interruptions.get();
+        let guard = slot.lock.lock_arc().await;
+        Turn { slot, interruptions, _guard: guard }
+    }
+
+    /// Like [`Self::turn`], but ends attempts to connect that are running or waiting.
+    pub async fn interrupt(&self, name: &TunnelName) -> Turn {
+        self.slot(name).interrupt();
+        self.turn(name).await
+    }
+
+    pub async fn connect(&self, name: &TunnelName, turn: &Turn) -> Result<(), String> {
+        let unit = systemd::unit(name);
+        let full_tunnel = match store::read(name) {
+            Ok(stored) => {
+                let parsed = wgrs_core::parse(&stored.text);
+                !parsed.is_valid() || parsed.config.is_full_tunnel()
+            }
+            // wg-quick may still be able to use it, and then it could be one.
+            Err(_) => true,
+        };
+        let _alone = if full_tunnel {
+            let interrupted = async {
+                turn.slot.interrupted(turn.interruptions).await;
+                Err(cancelled())
+            };
+            Some(future::or(interrupted, async { Ok(self.full_tunnel.lock().await) }).await?)
+        } else {
+            None
+        };
+
+        let before = self.systemd.state(&unit).await.map_err(error_text)?;
+        if is_active(name) && (before.is_down() || before.active == "active") {
+            return Ok(());
+        }
+        if before.active == "active" || (before.is_down() && exists(name)) {
+            // Somebody removed the interface or set it down, or did not finish connecting. Starting
+            // an active unit does nothing, and `wg-quick up` refuses if there is an interface.
+            self.disconnect(name, turn).await?;
+        }
+        if !self.starting.borrow_mut().as_mut().is_some_and(|starting| starting.insert(name.clone())) {
+            return Err(cancelled());
+        }
+        let started = self.start(name, turn, &unit, &before).await;
+        if let Some(starting) = self.starting.borrow_mut().as_mut() {
+            starting.remove(name);
+        }
+        started
+    }
+
+    /// Starts the unit and gives up when the interface does not come up in time.
+    async fn start(
+        &self,
+        name: &TunnelName,
+        turn: &Turn,
+        unit: &str,
+        before: &UnitState,
+    ) -> Result<(), String> {
+        self.systemd.reset_failed(unit).await;
+        // Joins a start that is already in progress, for example at boot.
+        let attempt = async { Attempt::Done(self.systemd.start(unit).await) };
+        let interrupted = async {
+            turn.slot.interrupted(turn.interruptions).await;
+            Attempt::Interrupted
+        };
+        let timeout = async {
+            async_io::Timer::after(CONNECT_DEADLINE).await;
+            if is_active(name) {
+                // The name was resolved. `wg-quick` needs its time to add thousands of routes.
+                future::pending::<()>().await;
+            }
+            Attempt::TimedOut
+        };
+        match future::or(future::or(interrupted, attempt), timeout).await {
+            Attempt::Done(done) => {
+                done.map_err(error_text)?;
+                if is_active(name) {
+                    return Ok(());
+                }
+                Err(self.explain(unit, Some(before), "").await)
+            }
+            Attempt::Interrupted => {
+                self.disconnect(name, turn).await?;
+                Err(cancelled())
+            }
+            Attempt::TimedOut => {
+                // Before stopping, because systemd then forgets the run, and wg-quick complains
+                // about being killed.
+                let reason = format!("no connection within {} seconds", CONNECT_DEADLINE.as_secs());
+                let error = self.explain(unit, Some(before), &reason).await;
+                self.disconnect(name, turn).await?;
+                Err(error)
+            }
+        }
+    }
+
+    /// Stops what is still starting, before this process leaves: nobody else would give up on it.
+    /// Does not wait until it is down. From now on nothing can be connected.
+    pub async fn abandon(&self) {
+        for name in self.starting.take().into_iter().flatten() {
+            // If it is up, only the caller does not know yet.
+            if !is_active(&name) {
+                // Otherwise the request to start it could still follow.
+                self.slot(&name).interrupt();
+                self.systemd.abandon(&systemd::unit(&name)).await;
+            }
+        }
+    }
+
+    pub async fn disconnect(&self, name: &TunnelName, _turn: &Turn) -> Result<(), String> {
+        for _ in 0..5 {
+            match self.try_disconnect(name).await {
+                // While other interfaces come and go, `wg` can miss one when it lists them, and
+                // then `wg-quick down` gives up before it has done anything.
+                Err(e) if e.contains("is not a WireGuard interface") => {}
+                result => return result,
+            }
+        }
+        self.try_disconnect(name).await
+    }
+
+    async fn try_disconnect(&self, name: &TunnelName) -> Result<(), String> {
+        let mut unit = systemd::unit(name);
+        let external = self.systemd.state(&unit).await.map_err(error_text)?.is_down();
+        if !external {
+            self.systemd.stop(&unit).await.map_err(error_text)?;
+        } else if exists(name) {
+            // Not started by systemd, which therefore has nothing to stop. Undo it the same way.
+            unit = format!("wgrs-disconnect-{name}.service");
+            self.systemd.reset_failed(&unit).await;
+            let description = format!("Disconnect WireGuard tunnel {name}");
+            let argv = ["/usr/bin/wg-quick", "down", name.as_str()];
+            self.systemd.run(&unit, &description, &argv).await.map_err(error_text)?;
+        }
+        let result = if exists(name) { Err(self.explain(&unit, None, "").await) } else { Ok(()) };
+        // `wg-quick down` also fails when somebody removed the interface before us. That is not
+        // worth a failed unit. A failed transient unit would stay in memory.
+        if result.is_ok() || external {
+            self.systemd.reset_failed(&unit).await;
+        }
+        result
+    }
+
+    /// What to tell the user about a failure: `reason` and what the unit printed, unless it did
+    /// not run again since `before`.
+    async fn explain(&self, unit: &str, before: Option<&UnitState>, reason: &str) -> String {
+        let log = match self.systemd.state(unit).await {
+            Ok(now) if before.is_none_or(|before| before.active == "activating" || before.run != now.run) => {
+                systemd::log(&now.run).await
+            }
+            _ => String::new(),
+        };
+        match (reason, log.as_str()) {
+            ("", "") => format!("wg-quick failed; see `journalctl -u {unit}`"),
+            ("", log) => log.into(),
+            (reason, "") => reason.into(),
+            (reason, log) => format!("{reason}: {log}"),
+        }
+    }
+}
+
+fn cancelled() -> String {
+    "the attempt to connect was cancelled".into()
+}

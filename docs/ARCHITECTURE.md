@@ -37,7 +37,10 @@ shell, a tunnel does not depend on the daemon's lifetime, logs are where adminis
 them, and connecting at boot is `systemctl enable`.
 
 **The daemon is not resident.** D-Bus activates it, and it exits after a minute without calls. It
-holds no state that matters: the truth is in the file system, systemd and the kernel.
+holds no state that matters: the truth is in the file system, systemd and the kernel. A call that arrives
+while it leaves is still answered, but gets only three seconds, because the next instance has to wait. A
+tunnel that is not up by then is stopped: `wg-quick@.service` would try forever, and it is the daemon that
+gives up after 25 seconds.
 
 **The tray is its own process.** A GPU-accelerated window costs hundreds of megabytes of mapped
 driver memory and needs a quarter of a second to appear. So the window process exits when the window
@@ -66,6 +69,25 @@ stored without a password, every program in the session would be root. Editing a
 has hooks asks nothing as long as no hook is added, changed or reordered. Renaming it does ask,
 because `%i` in a hook expands to the name.
 
+An approval is for the commands in the prompt and no others. The prompt starts with their number and shows
+each distinct command once, so that a backup of many tunnels with the same commands fits; if their names do
+not, it gives their number. No command is cut: what does not fit on a screen of 1366x768 in polkit-gnome is
+refused before any prompt. Nothing in a command can be taken for markup or hide a part of it, and two
+different commands never look the same:
+
+- `<`, `>`, `&` and `\` appear as `\x3c`, `\x3e`, `\x26` and `\x5c`, and what is not printable ASCII as an
+  escape too. Of several spaces in a row, all but the first appear as `\x20`.
+- Every line break is made by the daemon, and the next line is indented. If the agent had to break a line, the
+  command would decide where, and could push its end off the screen or make a part of itself look like another
+  entry. The lines are short enough for bold text in the usual sans-serif and monospace fonts up to 14 pt.
+- A break stands for one space. Only a word that is longer than a line is broken too, and then the line ends
+  with `\`.
+
+The last step is up to the password agent. polkit-gnome and `pkttyagent` show the whole text.
+hyprpolkitagent 0.2.0 shows at most the first 120 characters, often only the number of commands. The daemon
+cannot know which agent runs. So the window shows the commands in full before it imports a tunnel, and a
+prompt that appears without having asked for it in the window has to be refused.
+
 A program running in the session of a `wheel` user can therefore read tunnel keys and redirect
 traffic, as it can with NetworkManager's defaults, but it cannot become root.
 
@@ -78,7 +100,11 @@ Rules for the daemon:
 3. Files are accessed relative to a directory descriptor, without following symlinks, and only regular
    files are accepted. Writes go to a temporary file with mode 0600, are synced and then renamed.
 4. A save carries the etag of the version that was edited. If the file changed since, it fails.
-5. Messages, lists and files have size limits, and no caller can block another one's calls.
+5. Messages, lists and files have size limits, and the calls of each user have a memory limit. What exceeds
+   it is refused, and beyond 64 refusals in a second not answered at all. The daemon asks polkit and systemd
+   over a second bus connection, so nothing that callers send can get in the way of the replies. If it loses
+   one of the two, it exits, and the next call starts a new instance. It does not accept file descriptors. A
+   flood over many connections can still delay others for some seconds, because the messages queue in the bus.
 6. Secrets never reach logs, error messages or the `status` calls.
 7. A prompt only opens when the call carries the "allow interactive authorization" flag.
 

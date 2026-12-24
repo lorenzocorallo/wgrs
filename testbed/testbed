@@ -38,8 +38,9 @@ case ${1:-help} in
       --sysctl net.ipv4.conf.all.src_valid_mark=1 --sysctl net.ipv6.conf.all.disable_ipv6=0 \
       wgrs-testbed >/dev/null
     docker exec "$name" sh -c 'until systemctl is-system-running --wait 2>&1 | grep -qE "running|degraded"; do sleep 0.2; done'
-    # Let openresolv take over the file that the container runtime wrote, or `DNS =` fails.
-    docker exec "$name" resolvconf -u
+    # Let openresolv take over the file that the container runtime wrote, or `DNS =` fails. Its
+    # nameservers become those of the uplink, so names still resolve.
+    docker exec "$name" sh -c 'cp /etc/resolv.conf /tmp/uplink && resolvconf -a eth0 < /tmp/uplink 2>/dev/null; resolvconf -u'
     # What a display manager does: a session on seat0, which polkit then treats as active and local.
     docker exec "$name" systemd-run --quiet --unit=seat-session -p PAMName=login -p User=tester \
       -p Environment="XDG_SEAT=seat0 XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user" sleep infinity

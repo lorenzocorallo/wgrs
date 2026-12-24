@@ -1,5 +1,5 @@
 use super::*;
-use std::{fmt::Write as _, fs, process::Command};
+use std::{fs, process::Command};
 
 const KEY: &str = "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=";
 const PEER: &str = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=";
@@ -35,7 +35,7 @@ fn rejects_what_wireguard_would_reject() {
             "[Interface]\nPrivateKey = {KEY}\nAddress = 10.0.0.2\n{interface}\n[Peer]\nPublicKey = {PEER}\n{peer}\n"
         )
     };
-    assert_eq!(errors(&base("", "AllowedIPs =")), Vec::<String>::new());
+    assert_eq!(errors(&base("PreUp =", "AllowedIPs = 10.0.0.0/8")), Vec::<String>::new());
     for bad in [
         "ListenPort = +5",
         "ListenPort = 65536",
@@ -51,7 +51,6 @@ fn rejects_what_wireguard_would_reject() {
         "Endpoint = a:1",
         "Adress = 10.0.0.1",
         "PostUp",
-        "PostUp =",
         "[Interface]",
         "MTU = 1420\u{0}",
         "MTU\u{a0}= 1420",
@@ -65,6 +64,7 @@ fn rejects_what_wireguard_would_reject() {
         "Endpoint = 1.2.3:51820",
         "AllowedIPs = 10.0.0.0/8 10.1.0.0/16",
         "AllowedIPs = 10.0.0.0/8,",
+        "AllowedIPs =",
         "PersistentKeepalive = 70000",
         "Address = 10.0.0.1",
     ] {
@@ -91,37 +91,87 @@ fn new_hooks_are_not_a_subset() {
     assert!(!with("PreUp = a\n").hooks_are_subset_of(&stored));
 }
 
-/// Runs the installed `wg-quick`'s own parser over mutated configs. Whenever ours calls a config
-/// valid, both must agree on the exact commands that would run as root; a disagreement would let
-/// a config without visible hooks execute code. Skipped where wg-quick is not installed.
 #[test]
-fn agrees_with_wg_quick_about_hooks() {
-    let Ok(script) = fs::read_to_string("/usr/bin/wg-quick") else { return };
+fn rejects_values_that_the_tools_would_misread() {
+    let with =
+        |line: &str| errors(&format!("[Interface]\nPrivateKey = {KEY}\nAddress = 10.0.0.2\n{line}\n")).len();
+    // `ip` would read these as octal.
+    for octal in ["MTU = 01420", "Address = 10.0.0.1/024", "Table = 010"] {
+        assert_eq!(with(octal), 1, "{octal}");
+    }
+    assert_eq!(with("PostUp = a && b\nSaveConfig = true"), 1);
+    assert_eq!(with("PostUp = a; b\nSaveConfig = true"), 0);
+}
+
+#[test]
+fn reports_the_error_even_after_many_notes() {
+    let text = format!("[Interface]\nPrivateKey = {KEY}\n{}Bogus = 1\n", "PostUp = id\n".repeat(1000));
+    assert_eq!(parse(&text).first_error().unwrap().line, 1002);
+}
+
+#[test]
+fn normalizes_foreign_files_once_and_for_all() {
+    let text = "\u{feff}[Interface]\r\nexcludedapplications = a.b, c\r\nMTU = 1420\r\r\n\r\n \r";
+    let normal = normalize(text);
+    assert_eq!(*normal, "[Interface]\n# excludedapplications = a.b, c\nMTU = 1420\n");
+    assert_eq!(normalize(&normal), normal);
+}
+
+/// Runs the installed `wg-quick`'s own parser over generated configs. Whenever ours calls a config
+/// valid, both must agree on every value that `wg-quick` acts on, above all on the commands that it
+/// runs as root: a disagreement could let a config without visible hooks execute code.
+#[test]
+fn agrees_with_wg_quick() {
+    let Ok(script) = fs::read_to_string("/usr/bin/wg-quick") else {
+        eprintln!("skipped: wg-quick is not installed");
+        return;
+    };
     let function = |name: &str| {
         let start = script.find(&format!("\n{name}() {{\n")).expect("wg-quick changed its layout");
         let end = start + script[start..].find("\n}\n").unwrap() + 3;
         script[start..end].to_owned()
     };
 
-    const FRAGMENTS: [&str; 44] = [
-        "PostUp",
-        "postUP",
-        "PreUp",
-        "PreDown",
-        "PostDown",
-        "MTU",
-        "Address",
-        "Post Up",
-        "\u{17f}aveConfig",
-        "Po\u{17f}tUp",
+    let interface = [
+        "PostUp = echo %i # x = y",
+        "postdown=id",
+        "PreUp = a 'b' \"$(id)\"",
+        "PreDown=\\",
+        "PostUp =",
+        "MTU = 1420",
+        "Address = 10.0.0.1/24, fd00::1/64",
+        "address=10.1.0.1 10.2.0.1/8,",
+        "DNS = 1.1.1.1, example.com fd00::53",
+        "Table = off",
+        "Table = 1234",
+        "Table = auto",
+        "SaveConfig = TRUE",
+        "SaveConfig = false",
+        "ListenPort = 51820",
+        "# PostUp = id",
+        "",
+    ];
+    let preshared = format!("PresharedKey = {KEY}");
+    let peer = [
+        &*preshared,
+        "AllowedIPs = 10.0.0.0/8, ::/0",
+        "Endpoint = example.com:1",
+        "PersistentKeepalive = 25",
+        "# PostUp = id",
+        "[Peer] # another",
+        "PostUp = id",
+        "[Interface]",
+        "",
+    ];
+    // Dropped into those lines at random places.
+    const NOISE: [&str; 42] = [
         "=",
         " = ",
-        "==",
         "#",
         " # ",
         "\t",
         " ",
-        "  ",
+        ",",
         "\r",
         "\u{b}",
         "\u{c}",
@@ -131,23 +181,32 @@ fn agrees_with_wg_quick_about_hooks() {
         "\u{85}",
         "\u{feff}",
         "\n",
-        "\n",
         "\r\n",
         "\\",
         "\\\n",
         "'",
         "\"",
         "$(id)",
-        "[Interface]",
-        "[interface]",
-        "[Peer]",
-        "[Interface",
+        "*",
+        "/etc/*",
+        "?",
         "[",
         "]",
-        "id",
-        "1420",
-        "10.0.0.1/24",
+        "[Interface]",
+        "[Peer]",
+        "PostUp",
+        "PostUp = id",
+        "\nPostUp = id",
+        "PreUp",
+        "Address",
+        "MTU",
+        "\u{17f}",
+        "\u{131}",
         "é",
+        "0",
+        "1",
+        "-",
+        "&",
     ];
     let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
     let mut random = |n: usize| {
@@ -159,62 +218,102 @@ fn agrees_with_wg_quick_about_hooks() {
 
     let dir = std::env::temp_dir().join(format!("wgrs-differential-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    let mut expected = Vec::new();
-    for case in 0..20_000 {
-        let mut text = format!("[Interface]\nPrivateKey = {KEY}\n");
-        for _ in 0..1 + random(3) {
-            // Mostly well-formed lines, so that a good share of cases is accepted.
-            if random(3) > 0 {
-                let _ = write!(
-                    text,
-                    "{}{}{}",
-                    FRAGMENTS[random(5)],
-                    FRAGMENTS[10 + random(8)],
-                    FRAGMENTS[random(44)]
-                );
+    let mut cases = Vec::new();
+    for number in 0..6_000 {
+        let mut text = String::new();
+        let mut lines = vec!["[Interface]".to_owned(), format!("PrivateKey = {KEY}")];
+        lines.extend((0..random(5)).map(|_| interface[random(interface.len())].to_owned()));
+        for _ in 0..random(3) {
+            lines.extend(["[Peer]".to_owned(), format!("PublicKey = {PEER}")]);
+            lines.extend((0..random(3)).map(|_| peer[random(peer.len())].to_owned()));
+        }
+        for _ in 0..random(3) {
+            let line = random(lines.len());
+            let line = &mut lines[line];
+            // Almost any change to a key only makes it invalid, so it says nothing about wg-quick.
+            let at = if line.ends_with('=') { line.len() } else { random(line.len() + 1) };
+            if line.is_char_boundary(at) {
+                line.insert_str(at, NOISE[random(NOISE.len())]);
             }
-            for _ in 0..random(4) {
-                text.push_str(FRAGMENTS[random(44)]);
-            }
+        }
+        for line in lines {
+            text.push_str(&line);
             text.push('\n');
         }
         let parsed = parse(&text);
         if parsed.is_valid() {
-            fs::write(dir.join(format!("c{case}.conf")), &text).unwrap();
-            let mut hooks = parsed.config.interface.hooks;
-            hooks.sort_by_key(|h| h.kind as u8); // stable: keeps file order within a kind
-            let hooks: Vec<_> =
-                hooks.into_iter().map(|h| format!("{}:{}", h.kind.as_str(), h.command)).collect();
-            expected.push((format!("c{case}"), text, hooks));
+            fs::write(dir.join(format!("c{number}.conf")), &text).unwrap();
+            cases.push((format!("c{number}"), text, parsed.config));
         }
     }
-    assert!(expected.len() > 1_500, "only {} valid cases", expected.len());
-    assert!(expected.iter().filter(|(_, _, hooks)| !hooks.is_empty()).count() > 700);
+    // The comparison is only worth something if enough interesting configs pass our parser.
+    let count = |f: &dyn Fn(&Config) -> bool| cases.iter().filter(|(_, _, config)| f(config)).count();
+    assert!(count(&|c| !c.interface.hooks.is_empty() && !c.peers.is_empty()) > 100);
+    assert!(count(&|c| !c.interface.addresses.is_empty() && !c.peers.is_empty()) > 100);
+    assert!(count(&|c| !c.interface.dns.is_empty() && c.interface.table != Table::Auto) > 10);
 
-    let list: String = expected.iter().map(|(name, ..)| format!("{name}\n")).collect();
-    fs::write(dir.join("list"), list).unwrap();
+    fs::write(dir.join("list"), cases.iter().map(|(name, ..)| format!("{name}\n")).collect::<String>())
+        .unwrap();
     let program = format!(
-        "shopt -s extglob; export LC_ALL=C.UTF-8; PROGRAM=t\n{}{}{}\nstat() {{ echo 0600; }}; readlink() {{ echo \"$2\"; }}\n\
+        "shopt -s extglob; PROGRAM=t\n{}{}{}\nstat() {{ echo 0600; }}; readlink() {{ echo \"$2\"; }}\n\
+         show() {{ local k=$1 v; shift; for v in \"$@\"; do printf '%s:%s\\0' $k \"$v\"; done; }}\n\
          while read -r name <&3; do\n\
-           PRE_UP=(); POST_UP=(); PRE_DOWN=(); POST_DOWN=(); ADDRESSES=(); DNS=(); DNS_SEARCH=(); WG_CONFIG=\n\
+           PRE_UP=(); POST_UP=(); PRE_DOWN=(); POST_DOWN=(); ADDRESSES=(); DNS=(); DNS_SEARCH=()\n\
+           WG_CONFIG= TABLE= MTU= SAVE_CONFIG=0\n\
            parse_options \"$PWD/$name.conf\"; printf '%s\\0' \"$name\"\n\
-           for h in \"${{PRE_UP[@]}}\"; do printf 'PreUp:%s\\0' \"$h\"; done\n\
-           for h in \"${{POST_UP[@]}}\"; do printf 'PostUp:%s\\0' \"$h\"; done\n\
-           for h in \"${{PRE_DOWN[@]}}\"; do printf 'PreDown:%s\\0' \"$h\"; done\n\
-           for h in \"${{POST_DOWN[@]}}\"; do printf 'PostDown:%s\\0' \"$h\"; done\n\
-           printf '\\n\\0'\n\
+           show PreUp \"${{PRE_UP[@]}}\"; show PostUp \"${{POST_UP[@]}}\"\n\
+           show PreDown \"${{PRE_DOWN[@]}}\"; show PostDown \"${{POST_DOWN[@]}}\"\n\
+           show address \"${{ADDRESSES[@]}}\"; show dns \"${{DNS[@]}}\"; show search \"${{DNS_SEARCH[@]}}\"\n\
+           show table \"${{TABLE:-auto}}\"; show mtu \"$MTU\"; show save $SAVE_CONFIG; printf '\\n\\0'\n\
          done 3< list",
         function("die"),
         function("parse_options"),
         function("read_bool"),
     );
-    let output = Command::new("bash").arg("-c").arg(program).current_dir(&dir).output().unwrap();
-    fs::remove_dir_all(&dir).unwrap();
-    let output = String::from_utf8(output.stdout).unwrap();
-    let mut fields = output.split('\0');
-    for (name, text, hooks) in expected {
-        assert_eq!(fields.next(), Some(name.as_str()));
-        let actual: Vec<_> = fields.by_ref().take_while(|f| *f != "\n").collect();
-        assert_eq!(actual, hooks, "wg-quick disagrees about {text:?}");
+    for locale in ["C", "C.UTF-8"] {
+        let output = Command::new("bash")
+            .args(["-c", &program])
+            .env("LC_ALL", locale)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let output = String::from_utf8(output.stdout).unwrap();
+        let mut fields = output.split('\0');
+        for (name, text, config) in &cases {
+            assert_eq!(fields.next(), Some(name.as_str()));
+            let actual: Vec<_> = fields
+                .by_ref()
+                .take_while(|f| *f != "\n")
+                // An empty hook runs nothing, so we do not report it as one.
+                .filter(|f| !matches!(*f, "PreUp:" | "PostUp:" | "PreDown:" | "PostDown:"))
+                .map(|f| match f.strip_prefix("address:") {
+                    Some(address) => format!("address:{}", address.parse::<Cidr>().unwrap()),
+                    None => f.to_owned(),
+                })
+                .collect();
+            assert_eq!(actual, what_wg_quick_uses(config), "{locale}: wg-quick disagrees about {text:?}");
+        }
     }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+fn what_wg_quick_uses(config: &Config) -> Vec<String> {
+    let interface = &config.interface;
+    let mut hooks: Vec<_> = interface.hooks.iter().collect();
+    hooks.sort_by_key(|hook| hook.kind as u8); // Stable, so file order is kept within a kind.
+    let (servers, domains): (Vec<_>, Vec<_>) =
+        interface.dns.iter().partition(|d| d.parse::<IpAddr>().is_ok());
+    let table = match &interface.table {
+        Table::Auto => "auto",
+        Table::Off => "off",
+        Table::Other(table) => table,
+    };
+    let mut out: Vec<_> = hooks.into_iter().map(|h| format!("{}:{}", h.kind.as_str(), h.command)).collect();
+    out.extend(interface.addresses.iter().map(|address| format!("address:{address}")));
+    out.extend(servers.iter().map(|server| format!("dns:{server}")));
+    out.extend(domains.iter().map(|domain| format!("search:{domain}")));
+    out.push(format!("table:{table}"));
+    out.push(format!("mtu:{}", interface.mtu.map(|mtu| mtu.to_string()).unwrap_or_default()));
+    out.push(format!("save:{}", u8::from(interface.save_config)));
+    out
 }

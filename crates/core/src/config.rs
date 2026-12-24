@@ -27,12 +27,14 @@ use std::{
     ops::Range,
     str::FromStr,
 };
+use zeroize::Zeroizing;
 
 /// Largest configuration wgrs reads or writes. Roughly 6000 peers.
 pub const MAX_CONFIG_LEN: usize = 1024 * 1024;
 
-/// Diagnostics kept per parse. More are counted but not reported.
-const MAX_DIAGNOSTICS: usize = 256;
+/// Errors kept per parse, and separately everything else, so that notes cannot crowd out the
+/// reason why a config is rejected. More are counted but not reported.
+const MAX_DIAGNOSTICS: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Severity {
@@ -214,19 +216,31 @@ pub const INTERFACE_KEYS: [&str; 12] = [
 pub const PEER_KEYS: [&str; 5] =
     ["PublicKey", "PresharedKey", "Endpoint", "AllowedIPs", "PersistentKeepalive"];
 
+/// Per-app settings that the Android app writes into its exports. `wg` rejects them.
+const ANDROID_KEYS: [&str; 2] = ["IncludedApplications", "ExcludedApplications"];
+
 /// Prepares text from outside (a file, the clipboard, the editor) for storage: drops a byte order
-/// mark, converts CRLF to LF and ends the text with exactly one newline.
-pub fn normalize(text: &str) -> String {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut out = text.replace("\r\n", "\n");
-    out.truncate(out.trim_end_matches(['\n', ' ', '\t']).len());
-    out.push('\n');
+/// mark, converts CRLF to LF, turns settings that only the Android app knows into comments, and
+/// ends the text with exactly one newline.
+pub fn normalize(text: &str) -> Zeroizing<String> {
+    let text = text.trim_start_matches('\u{feff}').trim_end_matches(['\n', '\r', ' ', '\t']);
+    // Reserved up front, because growing would leave an unwiped copy of the keys behind.
+    let mut out = Zeroizing::new(String::with_capacity(text.len() + 64));
+    for line in text.split('\n') {
+        let line = line.trim_end_matches('\r');
+        let key = line.split(['=', '#']).next().unwrap_or_default().trim_matches([' ', '\t']);
+        if find_key(&ANDROID_KEYS, key).is_some() {
+            out.push_str("# ");
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
     out
 }
 
 /// Starting point for a tunnel written by hand.
-pub fn template(private_key: &SecretKey) -> zeroize::Zeroizing<String> {
-    zeroize::Zeroizing::new(format!(
+pub fn template(private_key: &SecretKey) -> Zeroizing<String> {
+    Zeroizing::new(format!(
         "[Interface]\nPrivateKey = {}\nAddress = 10.0.0.2/32\nDNS = 1.1.1.1\n\n\
          [Peer]\nPublicKey = \nEndpoint = vpn.example.com:51820\nAllowedIPs = 0.0.0.0/0, ::/0\n\
          PersistentKeepalive = 25\n",
@@ -268,9 +282,11 @@ struct Parser<'a> {
     config: Config,
     peers: Vec<PeerDraft>,
     interface_header: Option<Line>,
+    save_config: Option<Line>,
     interface_seen: HashMap<&'static str, usize>,
     diagnostics: Vec<Diagnostic>,
     errors: usize,
+    notes: usize,
 }
 
 /// Parses `text` and reports everything wrong or suspicious about it.
@@ -280,9 +296,11 @@ pub fn parse(text: &str) -> Parsed {
         config: Config::default(),
         peers: Vec::new(),
         interface_header: None,
+        save_config: None,
         interface_seen: HashMap::new(),
         diagnostics: Vec::new(),
         errors: 0,
+        notes: 0,
     };
     parser.run();
     parser.finish()
@@ -290,8 +308,9 @@ pub fn parse(text: &str) -> Parsed {
 
 impl Parser<'_> {
     fn report(&mut self, severity: Severity, line: usize, span: Range<usize>, message: impl Into<String>) {
-        self.errors += usize::from(severity == Severity::Error);
-        if self.diagnostics.len() < MAX_DIAGNOSTICS {
+        let count = if severity == Severity::Error { &mut self.errors } else { &mut self.notes };
+        *count += 1;
+        if *count <= MAX_DIAGNOSTICS {
             self.diagnostics.push(Diagnostic { severity, line, span, message: message.into() });
         }
     }
@@ -400,8 +419,14 @@ impl Parser<'_> {
         other: &[&'static str],
         other_name: &str,
     ) {
+        if self.errors >= MAX_DIAGNOSTICS {
+            self.errors += 1; // Nobody will see the message, so do not search for a suggestion.
+            return;
+        }
         let name = &self.text[key.clone()];
-        let message = if let Some(name) = find_key(other, name) {
+        let message = if find_key(&ANDROID_KEYS, name).is_some() {
+            "only the Android app knows this key; remove the line".into()
+        } else if let Some(name) = find_key(other, name) {
             format!("`{name}` belongs in the `{other_name}` section")
         } else if let Some(name) = suggest(here, name) {
             format!("unknown key; did you mean `{name}`?")
@@ -448,7 +473,7 @@ impl Parser<'_> {
         };
         if let Some(kind) = kind {
             if hook.is_empty() {
-                self.error(line, key, format!("`{name}` needs a command"));
+                self.warn(line, key, format!("`{name}` has no command and does nothing"));
                 return;
             }
             let command = self.text[hook.clone()].to_owned();
@@ -503,6 +528,7 @@ impl Parser<'_> {
             "SaveConfig" => match text {
                 _ if text.eq_ignore_ascii_case("true") => {
                     self.config.interface.save_config = true;
+                    self.save_config = Some(Line { number: line, span: value.clone() });
                     self.warn(
                         line,
                         value,
@@ -544,10 +570,6 @@ impl Parser<'_> {
     ) {
         if name == "AllowedIPs" {
             self.peers[index].has_allowed_ips = true;
-            // An empty list is valid: the peer is known, but nothing is routed to it.
-            if value.is_empty() {
-                return;
-            }
         }
         if !self.check_value(name, line, key.clone(), &value) {
             return;
@@ -634,6 +656,15 @@ impl Parser<'_> {
                     );
                 }
             }
+        }
+
+        // `save_config` in wg-quick expands `&` in the saved text on bash 5.2 and later, which replaces
+        // the command with garbage.
+        if let Some(line) = self.save_config.take()
+            && self.config.interface.save_config
+            && self.config.interface.hooks.iter().any(|hook| hook.command.contains('&'))
+        {
+            self.error(line.number, line.span, "wg-quick would damage the commands that contain `&`");
         }
 
         let own_key = self.config.interface.private_key.as_ref().map(SecretKey::public_key);
@@ -757,9 +788,11 @@ fn edit_distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-/// Plain digits only; `str::parse` alone would accept a leading `+`.
+/// Plain decimal digits. Leading zeros are rejected because `ip` reads such numbers as octal, and
+/// `str::parse` alone would accept a leading `+`.
 fn number<T: FromStr>(text: &str) -> Option<T> {
-    (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())).then(|| text.parse().ok())?
+    let plain = text.bytes().all(|b| b.is_ascii_digit()) && (text == "0" || !text.starts_with('0'));
+    plain.then(|| text.parse().ok())?
 }
 
 fn fwmark(text: &str) -> Option<u32> {
@@ -783,6 +816,10 @@ fn table(text: &str) -> Result<Table, &'static str> {
         _ if text.eq_ignore_ascii_case("auto") || text.eq_ignore_ascii_case("off") => {
             Err("`auto` and `off` must be lowercase")
         }
+        _ if text.starts_with(|c: char| c.is_ascii_digit()) => match number::<u32>(text) {
+            Some(1..) => Ok(Table::Other(text.to_owned())),
+            _ => Err("expected a table number between 1 and 4294967295"),
+        },
         _ if text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
             && !text.starts_with('-') =>
         {

@@ -23,7 +23,7 @@ pub enum NameError {
     InvalidCharacter,
     #[error("names must start with a letter, a digit or `_`")]
     InvalidStart,
-    #[error("this name is reserved by the kernel")]
+    #[error("this name is reserved")]
     Reserved,
 }
 
@@ -39,8 +39,9 @@ impl TunnelName {
         if matches!(first, b'-' | b'.') {
             return Err(NameError::InvalidStart);
         }
-        // `all` and `default` are pseudo-interfaces in /proc/sys/net/ipv*/conf.
-        if matches!(name, "all" | "default" | "lo") {
+        // `all` and `default` are pseudo-interfaces in /proc/sys/net/ipv*/conf, and `wg show` takes
+        // `all` and `interfaces` for keywords, which makes wg-quick skip the routes.
+        if matches!(name, "all" | "default" | "interfaces" | "lo") {
             return Err(NameError::Reserved);
         }
         Ok(Self(name.into()))

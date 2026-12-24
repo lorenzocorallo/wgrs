@@ -46,6 +46,10 @@ gives up after 25 seconds.
 driver memory and needs a quarter of a second to appear. So the window process exits when the window
 closes, and only the small agent stays.
 
+The package starts the agent with every graphical session. It exits at once for users who have not
+completed the setup or do not want the icon. Whoever changes the settings tells it with `Reload` on
+the session bus.
+
 **No polling at rest.** Processes learn about interfaces coming and going from the kernel
 (`wgrs_common::links`). Traffic counters are only read while a window is visible, a tunnel is active,
 and somebody is looking at it.

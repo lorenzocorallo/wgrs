@@ -33,7 +33,8 @@ pub struct TunnelInfo {
     pub autostart: bool,
     /// The config runs commands as root.
     pub has_hooks: bool,
-    /// Why the stored file cannot be used, or empty. The other fields are then best effort.
+    /// Why the file does not pass the checks of wgrs, or empty. The other fields are then best effort,
+    /// and it cannot be saved as it is. Connecting may still work, because `wg-quick` accepts more.
     pub problem: String,
     /// Identifies this exact file content; see [`SaveRequest::etag`].
     pub etag: String,
@@ -192,4 +193,22 @@ pub trait Manager {
     /// disconnects, which every process sees by itself through [`crate::links`].
     #[zbus(signal)]
     fn tunnels_changed(&self) -> zbus::Result<()>;
+}
+
+/// Name of the tray agent on the session bus, held while it runs.
+pub const TRAY_SERVICE: &str = "io.github.lorenzocorallo.wgrs.Tray";
+pub const TRAY_PATH: &str = "/io/github/lorenzocorallo/wgrs/Tray";
+
+#[zbus::proxy(
+    interface = "io.github.lorenzocorallo.wgrs.Tray",
+    default_service = "io.github.lorenzocorallo.wgrs.Tray",
+    default_path = "/io/github/lorenzocorallo/wgrs/Tray",
+    gen_blocking = false
+)]
+pub trait Tray {
+    /// To be called after changing the settings. The agent reads them again, and exits if
+    /// [`crate::settings::Settings::wants_tray`] no longer holds. It answers first.
+    ///
+    /// Fails if no agent runs; the bus does not start one.
+    async fn reload(&self) -> zbus::Result<()>;
 }

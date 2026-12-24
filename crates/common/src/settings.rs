@@ -41,6 +41,11 @@ impl Settings {
         Some(config.join("wgrs/settings.json"))
     }
 
+    /// Whether the tray agent should run. Without the setup, wgrs may be installed but not used.
+    pub fn wants_tray(&self) -> bool {
+        self.tray && self.setup_done
+    }
+
     /// Settings that are missing or that this version does not understand have their defaults.
     pub fn load() -> Self {
         Self::path().and_then(|path| fs::read(path).ok()).map(|json| Self::parse(&json)).unwrap_or_default()

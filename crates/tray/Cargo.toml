@@ -8,7 +8,17 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-
+anyhow.workspace = true
+async-channel = "2"
+async-executor = "1"
+async-io = "2"
+# Not used directly. zbus runs blocking calls on its threads, which since 1.7.0 never end when idle but wake
+# up twice a second instead.
+blocking = ">=1.6, <1.7"
+futures-lite = "2"
+ksni = { version = "0.3.9", default-features = false, features = ["async-io"] }
+wgrs-common.workspace = true
+zbus.workspace = true
 
 [lints]
 workspace = true

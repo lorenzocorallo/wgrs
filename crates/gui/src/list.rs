@@ -1,0 +1,437 @@
+//! The list of tunnels with its filter and selection.
+
+use crate::{
+    actions::*,
+    selection::Selection,
+    state::{Phase, Status, Store, Tunnel},
+    widgets::{is_narrow, phase_color, status_dot},
+};
+use gpui_kit::{
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollStrategy,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
+    Window,
+    component::{
+        ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        input::{Input, InputEvent, InputState},
+        scroll::ScrollableElement as _,
+        switch::Switch,
+        v_flex,
+    },
+    div,
+    prelude::FluentBuilder as _,
+    px, uniform_list,
+};
+use std::{collections::HashSet, ops::Range, rc::Rc};
+
+pub enum ListEvent {
+    /// The selection changed: because the user chose something, or because a tunnel is gone or
+    /// there was no selection yet.
+    Selected,
+    /// The selection should be shown if the window is small.
+    Clicked,
+    /// The same, and the keyboard focus should go there.
+    Open,
+}
+
+pub struct TunnelList {
+    store: Entity<Store>,
+    filter: Entity<InputState>,
+    /// What passes the filter, and the names of the same rows.
+    rows: Vec<Rc<Tunnel>>,
+    names: Vec<SharedString>,
+    selection: Selection,
+    /// The names in `selection`, in list order.
+    selected: Vec<SharedString>,
+    scroll: UniformListScrollHandle,
+    focus: FocusHandle,
+    _subscriptions: [Subscription; 2],
+}
+
+impl EventEmitter<ListEvent> for TunnelList {}
+
+impl Focusable for TunnelList {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl TunnelList {
+    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
+        let subscriptions = [
+            cx.observe(&store, |this, _, cx| this.update_rows(cx)),
+            cx.subscribe_in(&filter, window, Self::on_filter),
+        ];
+        Self {
+            store,
+            filter,
+            rows: Vec::new(),
+            names: Vec::new(),
+            selection: Selection::default(),
+            selected: Vec::new(),
+            scroll: UniformListScrollHandle::new(),
+            focus: cx.focus_handle().tab_stop(true),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The selected tunnels, in list order. All of them are visible: what the list highlights is also
+    /// what the details show and what every action applies to.
+    pub fn selected(&self) -> &[SharedString] {
+        &self.selected
+    }
+
+    pub fn focus_filter(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |filter, cx| {
+            filter.focus(window, cx);
+            filter.select_all(window, cx);
+        });
+    }
+
+    fn update_rows(&mut self, cx: &mut Context<Self>) {
+        let query = self.filter.read(cx).value().trim().to_lowercase();
+        let store = self.store.read(cx);
+        self.rows = store.tunnels().iter().filter(|tunnel| tunnel.search.contains(&query)).cloned().collect();
+        self.names = self.rows.iter().map(|tunnel| tunnel.name.clone()).collect();
+        self.settle(cx);
+    }
+
+    /// Keeps the selection to the rows, and tells about it.
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        let visible: HashSet<_> = self.names.iter().map(SharedString::as_str).collect();
+        self.selection.retain(|name| visible.contains(name));
+        if self.selection.names().is_empty() {
+            let is_filtered = self.rows.len() < self.store.read(cx).tunnels().len();
+            let connected = self.rows.iter().find(|tunnel| tunnel.info.active && !is_filtered);
+            let first = connected.or(self.rows.first());
+            self.selection = first.map(|tunnel| Selection::only(tunnel.name.clone())).unwrap_or_default();
+        }
+        let selected: Vec<_> =
+            self.names.iter().filter(|name| self.selection.contains(name)).cloned().collect();
+        if self.selected != selected {
+            self.selected = selected;
+            self.reveal_cursor();
+            cx.emit(ListEvent::Selected);
+        }
+        cx.notify();
+    }
+
+    fn on_filter(
+        &mut self,
+        _: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => {
+                self.update_rows(cx);
+                self.reveal_cursor();
+            }
+            InputEvent::PressEnter { .. } if !self.rows.is_empty() => self.focus.focus(window, cx),
+            _ => {}
+        }
+    }
+
+    fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |filter, cx| filter.set_value("", window, cx));
+        self.update_rows(cx);
+        self.reveal_cursor();
+        self.focus.focus(window, cx);
+    }
+
+    fn reveal_cursor(&self) {
+        let row = self.selection.cursor().and_then(|name| self.names.iter().position(|row| row == name));
+        if let Some(row) = row {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+    }
+
+    fn step(&mut self, by: isize, extend: bool, cx: &mut Context<Self>) {
+        if self.selection.step(by, extend, &self.names) {
+            self.settle(cx);
+        }
+    }
+
+    fn click(&mut self, name: SharedString, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        let modifiers = event.modifiers();
+        if modifiers.shift {
+            self.selection.extend_to(name, &self.names);
+        } else if modifiers.control {
+            self.selection.toggle(name);
+        } else {
+            self.selection = Selection::only(name);
+            cx.emit(ListEvent::Clicked);
+        }
+        self.settle(cx);
+    }
+
+    /// Connects everything that is selected, or disconnects it if all of it is on already.
+    pub fn toggle_selected(&mut self, cx: &mut Context<Self>) {
+        let names = self.selected.clone();
+        self.store.update(cx, |store, cx| {
+            let any_off = names
+                .iter()
+                .filter(|name| !store.is_deleting(name))
+                .any(|name| store.get(name).is_some_and(|tunnel| !store.phase(tunnel).is_on()));
+            store.set_active(names, any_off, cx);
+        });
+    }
+
+    fn row(&self, row: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let tunnel = &self.rows[row];
+        let name = tunnel.name.clone();
+        let store = self.store.read(cx);
+        let phase = store.phase(tunnel);
+        let selected = self.selection.contains(&name);
+        let has_cursor = self.selection.cursor() == Some(&name)
+            && self.focus.is_focused(window)
+            && window.last_input_was_keyboard();
+        let theme = cx.theme();
+
+        let (summary, color) = if phase.is_busy() {
+            (phase.label().into(), phase_color(phase, cx))
+        } else if store.failure(&name).is_some() {
+            ("Could not connect".into(), theme.danger)
+        } else if !tunnel.info.problem.is_empty() {
+            ("Config has a problem".into(), theme.warning)
+        } else {
+            (tunnel.summary.clone(), theme.muted_foreground)
+        };
+
+        let switch = Switch::new("active")
+            .small()
+            .tab_stop(false)
+            .checked(phase.is_on())
+            .disabled(phase == Phase::Deleting)
+            .color(theme.success)
+            .accessibility_label(format!("Connect {name}"))
+            .on_click({
+                let store = self.store.clone();
+                let name = name.clone();
+                move |&on, _, cx| store.update(cx, |store, cx| store.set_active([name.clone()], on, cx))
+            });
+
+        let row = h_flex()
+            .id(name.clone())
+            .size_full()
+            .pl_3()
+            .gap_3()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(gpui_kit::transparent_black())
+            .map(|row| match selected {
+                true => row.bg(theme.sidebar_accent),
+                false => row.hover(|row| row.bg(theme.list_hover)),
+            })
+            .when(has_cursor, |row| row.border_color(theme.ring))
+            .child(status_dot(phase, cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(1.))
+                    .child(div().truncate().text_sm().font_medium().child(name.clone()))
+                    .child(div().truncate().text_xs().text_color(color).child(summary)),
+            )
+            .child(
+                // The whole end of the row belongs to the switch, so that a near miss does not
+                // select the row.
+                h_flex()
+                    .h_full()
+                    .px_3()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(switch),
+            )
+            .on_click(
+                cx.listener(move |this, event, window, cx| this.click(name.clone(), event, window, cx)),
+            );
+        div().h(px(50.)).w_full().px_2().child(row).into_any_element()
+    }
+
+    fn body(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.rows.is_empty() {
+            let query = self.filter.read(cx).value();
+            if query.trim().is_empty() || !matches!(self.store.read(cx).status, Status::Ready) {
+                return div().flex_1().into_any_element();
+            }
+            return v_flex()
+                .flex_1()
+                .items_center()
+                .gap_3()
+                .px_4()
+                .pt_8()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_center()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("Nothing matches “{}”.", query.trim())),
+                )
+                .child(
+                    Button::new("clear-filter")
+                        .outline()
+                        .small()
+                        .label("Clear filter")
+                        .on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx))),
+                )
+                .into_any_element();
+        }
+        div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(
+                uniform_list(
+                    "tunnels",
+                    self.rows.len(),
+                    cx.processor(|this, range: Range<usize>, window, cx| {
+                        range.map(|row| this.row(row, window, cx)).collect()
+                    }),
+                )
+                .track_scroll(&self.scroll)
+                .size_full()
+                .pb_2(),
+            )
+            .vertical_scrollbar(&self.scroll)
+            .into_any_element()
+    }
+
+    fn footer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let footer = h_flex()
+            .flex_none()
+            .h(px(44.))
+            .px_3()
+            .gap_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .text_xs()
+            .text_color(cx.theme().muted_foreground);
+
+        let selected = self.selected.len();
+        if selected > 1 && is_narrow(window) {
+            return footer
+                .child(div().flex_1().child(format!("{selected} selected")))
+                .children(
+                    BatchAction::ALL.map(|action| action.button(self.selected.clone(), &self.store).small()),
+                )
+                .into_any_element();
+        }
+
+        let store = self.store.read(cx);
+        let total = store.tunnels().len();
+        let connected = store.connected();
+        let text = match connected.len() {
+            0 if total == 0 => String::new(),
+            0 => "None connected".into(),
+            count => format!("{count} of {total} connected"),
+        };
+        footer
+            .child(div().flex_1().truncate().child(text))
+            .when(!connected.is_empty(), |footer| {
+                footer.child(Button::new("disconnect-all").ghost().small().label("Disconnect all").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |store, cx| {
+                            let connected = store.connected();
+                            store.set_active(connected, false, cx);
+                        });
+                    }),
+                ))
+            })
+            .child(
+                Button::new("shortcuts")
+                    .ghost()
+                    .small()
+                    .icon(gpui_kit::assets::IconName::Keyboard)
+                    .accessibility_label("Keyboard shortcuts")
+                    .tooltip_with_action("Keyboard shortcuts", &ShowShortcuts, None)
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowShortcuts), cx)),
+            )
+            .into_any_element()
+    }
+}
+
+/// What can be done with several tunnels at once.
+#[derive(Clone, Copy)]
+pub enum BatchAction {
+    Connect,
+    Disconnect,
+    Delete,
+}
+
+impl BatchAction {
+    pub const ALL: [Self; 3] = [Self::Connect, Self::Disconnect, Self::Delete];
+
+    pub fn button(self, names: Vec<SharedString>, store: &Entity<Store>) -> Button {
+        let store = store.clone();
+        let set = move |active: bool| {
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                store.update(cx, |store, cx| store.set_active(names.clone(), active, cx));
+            }
+        };
+        match self {
+            Self::Connect => Button::new("connect").primary().label("Connect").on_click(set(true)),
+            Self::Disconnect => Button::new("disconnect").label("Disconnect").on_click(set(false)),
+            Self::Delete => Button::new("delete")
+                .label("Delete")
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(DeleteSelected), cx)),
+        }
+    }
+}
+
+impl Render for TunnelList {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .bg(cx.theme().sidebar)
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .p_2()
+                    .on_action(cx.listener(|this, _: &FocusList, window, cx| this.focus.focus(window, cx)))
+                    .on_action(cx.listener(|this, _: &Back, window, cx| this.clear_filter(window, cx)))
+                    .key_context("Filter")
+                    .child(
+                        Input::new(&self.filter)
+                            .flex_1()
+                            .cleanable(true)
+                            .prefix(gpui_kit::component::Icon::new(IconName::Search).small()),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .track_focus(&self.focus)
+                    .key_context("TunnelList")
+                    .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, false, cx)))
+                    .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, false, cx)))
+                    .on_action(cx.listener(|this, _: &ExtendPrevious, _, cx| this.step(-1, true, cx)))
+                    .on_action(cx.listener(|this, _: &ExtendNext, _, cx| this.step(1, true, cx)))
+                    .on_action(cx.listener(|this, _: &PreviousPage, _, cx| this.step(-10, false, cx)))
+                    .on_action(cx.listener(|this, _: &NextPage, _, cx| this.step(10, false, cx)))
+                    .on_action(cx.listener(|this, _: &SelectFirst, _, cx| this.step(isize::MIN, false, cx)))
+                    .on_action(cx.listener(|this, _: &SelectLast, _, cx| this.step(isize::MAX, false, cx)))
+                    .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
+                        this.selection.select_all(&this.names);
+                        this.settle(cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &Back, window, cx| {
+                        if this.filter.read(cx).value().is_empty() {
+                            cx.propagate();
+                        } else {
+                            this.clear_filter(window, cx);
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &Toggle, _, cx| this.toggle_selected(cx)))
+                    .on_action(cx.listener(|_, _: &Open, _, cx| cx.emit(ListEvent::Open)))
+                    .child(self.body(cx)),
+            )
+            .child(self.footer(window, cx))
+    }
+}

@@ -1,0 +1,85 @@
+//! Colours, fonts, icons and the few toolkit defaults that differ from ours.
+
+use gpui_kit::{
+    Anchor, App, AssetSource, SharedString, Window,
+    assets::{Assets, icon_assets},
+    base::input::CursorBlink,
+    component::{Theme, ThemeConfig, ThemeMode, ThemeSet},
+    px,
+};
+use std::{borrow::Cow, process::Command, rc::Rc, thread};
+use wgrs_common::settings;
+
+icon_assets!(MoreIcons, [Trash, Keyboard]);
+
+/// The icons that the toolkit's components need, and the few others that we use.
+pub struct Icons;
+
+impl AssetSource for Icons {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        match MoreIcons.load(path)? {
+            Some(icon) => Ok(Some(icon)),
+            None => Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
+        Ok([MoreIcons.list(path)?, Assets.list(path)?].concat())
+    }
+}
+
+/// The user's fonts, from fontconfig, which the toolkit does not consult.
+pub struct Fonts {
+    text: Option<SharedString>,
+    mono: Option<SharedString>,
+}
+
+impl Fonts {
+    /// Asks in the background, so that it costs nothing while the GPU driver loads.
+    pub fn detect() -> thread::JoinHandle<Self> {
+        thread::spawn(|| {
+            let mono = thread::spawn(|| family("monospace"));
+            Self { text: family("sans-serif"), mono: mono.join().ok().flatten() }
+        })
+    }
+}
+
+fn family(generic: &str) -> Option<SharedString> {
+    let output = Command::new("fc-match").args(["--format", "%{family[0]}", generic]).output().ok()?;
+    let name = String::from_utf8(output.stdout).ok()?;
+    (output.status.success() && !name.is_empty()).then(|| name.into())
+}
+
+pub fn install(choice: settings::Theme, fonts: Fonts, cx: &mut App) {
+    let set: ThemeSet = serde_json::from_str(include_str!("theme.json")).expect("the bundled theme is valid");
+    for mut config in set.themes {
+        config.font_family = fonts.text.clone();
+        config.mono_font_family = fonts.mono.clone();
+        let config: Rc<ThemeConfig> = Rc::new(config);
+        let theme = Theme::global_mut(cx);
+        if config.mode.is_dark() {
+            theme.dark_theme = config;
+        } else {
+            theme.light_theme = config;
+        }
+    }
+    let mode = match choice {
+        settings::Theme::Dark => ThemeMode::Dark,
+        settings::Theme::Light => ThemeMode::Light,
+        settings::Theme::System => cx.window_appearance().into(),
+    };
+    Theme::change(mode, None, cx);
+    Theme::update(cx, |theme| {
+        // A blinking caret would wake the GPU twice a second for as long as a field has focus.
+        theme.cursor_blink = CursorBlink::steady();
+        // Out of the way of the buttons, which are at the top.
+        theme.notification.placement = Anchor::BottomRight;
+        theme.notification.width = px(340.);
+    });
+}
+
+/// Follows the desktop when the user chose that.
+pub fn follow_system(window: &mut Window, cx: &mut App) {
+    window.observe_window_appearance(|window, cx| Theme::sync_system_appearance(Some(window), cx)).detach();
+    Theme::sync_system_appearance(Some(window), cx);
+}

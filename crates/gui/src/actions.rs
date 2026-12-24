@@ -1,0 +1,67 @@
+//! Keyboard shortcuts.
+
+use gpui_kit::{App, KeyBinding, actions};
+
+actions!(
+    wgrs,
+    [
+        // Everywhere
+        DeleteSelected,
+        FocusFilter,
+        Back,
+        ShowShortcuts,
+        Quit,
+        // In the filter field
+        FocusList,
+        // In the list
+        SelectPrevious,
+        SelectNext,
+        ExtendPrevious,
+        ExtendNext,
+        PreviousPage,
+        NextPage,
+        SelectFirst,
+        SelectLast,
+        SelectAll,
+        Toggle,
+        Open,
+    ]
+);
+
+pub fn bind_keys(cx: &mut App) {
+    let shell = Some("Shell");
+    let list = Some("TunnelList");
+    cx.bind_keys([
+        KeyBinding::new("ctrl-f", FocusFilter, shell),
+        KeyBinding::new("escape", Back, shell),
+        KeyBinding::new("f1", ShowShortcuts, shell),
+        KeyBinding::new("ctrl-q", Quit, shell),
+        KeyBinding::new("delete", DeleteSelected, Some("Shell && !Input")),
+        KeyBinding::new("down", FocusList, Some("Filter > Input")),
+        KeyBinding::new("escape", Back, Some("Filter")),
+        KeyBinding::new("up", SelectPrevious, list),
+        KeyBinding::new("down", SelectNext, list),
+        KeyBinding::new("shift-up", ExtendPrevious, list),
+        KeyBinding::new("shift-down", ExtendNext, list),
+        KeyBinding::new("pageup", PreviousPage, list),
+        KeyBinding::new("pagedown", NextPage, list),
+        KeyBinding::new("home", SelectFirst, list),
+        KeyBinding::new("end", SelectLast, list),
+        KeyBinding::new("ctrl-a", SelectAll, list),
+        KeyBinding::new("space", Toggle, list),
+        KeyBinding::new("enter", Open, list),
+    ]);
+}
+
+/// For the overview, in the order people need them.
+pub const SHORTCUTS: [(&str, &[&str]); 9] = [
+    ("Choose a tunnel", &["up", "down"]),
+    ("Connect or disconnect", &["space"]),
+    ("Show details", &["enter"]),
+    ("Select several", &["shift-up", "shift-down"]),
+    ("Select all", &["ctrl-a"]),
+    ("Filter", &["ctrl-f"]),
+    ("Delete", &["delete"]),
+    ("Back", &["escape"]),
+    ("Quit", &["ctrl-q"]),
+];

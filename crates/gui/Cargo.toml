@@ -7,12 +7,24 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Lets a script drive the real window (input, screenshots) in debug builds.
+driver = ["gpui-kit/driver"]
+
+[dependencies]
+anyhow.workspace = true
+# Not used directly. zbus runs blocking calls on its threads, which since 1.7.0 never end when idle but wake
+# up twice a second instead.
+blocking = ">=1.6, <1.7"
+futures.workspace = true
+gpui-kit.workspace = true
+serde_json.workspace = true
+wgrs-common.workspace = true
+zbus.workspace = true
+
 [dev-dependencies]
 async-io.workspace = true
-futures.workspace = true
-wgrs-common.workspace = true
 wgrs-core.workspace = true
-zbus.workspace = true
 
 [lints]
 workspace = true

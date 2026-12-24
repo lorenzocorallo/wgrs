@@ -21,6 +21,7 @@ base64ct = { version = "1.8", features = ["alloc"] }
 curve25519-dalek = { version = "5.1", default-features = false, features = ["zeroize"] }
 futures = "0.3"
 getrandom = "0.4"
+gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 rustix = { version = "1.1", features = ["fs", "net", "event"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -1,0 +1,47 @@
+//! Numbers and messages as people read them.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub fn bytes(count: u64) -> String {
+    const UNITS: [&str; 6] = ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+    if count < 1024 {
+        return format!("{count} B");
+    }
+    let mut value = count as f64;
+    let mut unit = "";
+    for next in UNITS {
+        value /= 1024.;
+        unit = next;
+        // 1023.95 would be printed as 1024.0.
+        if value < 1023.95 {
+            break;
+        }
+    }
+    format!("{value:.*} {unit}", if value < 9.995 { 2 } else { 1 })
+}
+
+pub fn rate(bytes_per_second: f64) -> String {
+    format!("{}/s", bytes(bytes_per_second.round() as u64))
+}
+
+/// Age of a moment given in Unix seconds, where 0 means that it never came.
+pub fn age(unix_seconds: u64) -> String {
+    if unix_seconds == 0 {
+        return "Never".into();
+    }
+    let then = UNIX_EPOCH + Duration::from_secs(unix_seconds);
+    let seconds = SystemTime::now().duration_since(then).unwrap_or_default().as_secs();
+    match seconds {
+        0..60 => format!("{seconds} s ago"),
+        60..3600 => format!("{} min ago", seconds / 60),
+        3600..86400 => format!("{} h ago", seconds / 3600),
+        _ => format!("{} d ago", seconds / 86400),
+    }
+}
+
+/// Messages of the daemon, the parser and `wg` are fragments, with names in `this` or `that' style.
+pub fn sentence(message: &str) -> String {
+    let message = message.replace('`', "'");
+    let mut chars = message.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}

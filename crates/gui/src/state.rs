@@ -1,0 +1,454 @@
+//! What the window knows about the tunnels, and the operations on them.
+//!
+//! The daemon has the truth. This is its last answer plus the operations that are still running,
+//! so that every view shows the same thing.
+
+use crate::{
+    backend::{Backend, Failure},
+    format,
+};
+use futures::{StreamExt as _, channel::mpsc};
+use gpui_kit::{Context, EventEmitter, SharedString, Task};
+use std::{
+    collections::{BTreeSet, HashMap},
+    mem,
+    rc::Rc,
+    thread,
+};
+use wgrs_common::{
+    dbus::{Outcome, TunnelInfo},
+    links::LinkWatcher,
+};
+
+pub struct Tunnel {
+    pub name: SharedString,
+    /// The second line of a row in the list.
+    pub summary: SharedString,
+    /// What the filter looks at, in lower case.
+    pub search: String,
+    pub info: TunnelInfo,
+}
+
+impl Tunnel {
+    fn new(info: TunnelInfo) -> Self {
+        let endpoint = || info.peers.iter().map(|peer| &peer.endpoint).find(|endpoint| !endpoint.is_empty());
+        let summary = match info.addresses.first().or_else(endpoint) {
+            Some(summary) => summary.clone().into(),
+            None => "No address".into(),
+        };
+        let endpoints = info.peers.iter().map(|peer| &peer.endpoint);
+        let search: Vec<_> =
+            [&info.name].into_iter().chain(&info.addresses).chain(endpoints).map(String::as_str).collect();
+        let search = search.join("\n").to_lowercase();
+        Self { name: info.name.clone().into(), summary, search, info }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Disconnected,
+    Connecting,
+    Connected,
+    Disconnecting,
+    Deleting,
+}
+
+impl Phase {
+    /// Where the switch stands: where the tunnel is going, not where it is.
+    pub fn is_on(self) -> bool {
+        matches!(self, Self::Connecting | Self::Connected)
+    }
+
+    pub fn is_busy(self) -> bool {
+        matches!(self, Self::Connecting | Self::Disconnecting | Self::Deleting)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Disconnected => "Disconnected",
+            Self::Connecting => "Connecting…",
+            Self::Connected => "Connected",
+            Self::Disconnecting => "Disconnecting…",
+            Self::Deleting => "Deleting…",
+        }
+    }
+}
+
+pub enum Status {
+    Loading,
+    Ready,
+    /// There never was an answer.
+    Failed(Failure),
+}
+
+/// Something the user has to hear about.
+pub struct Notice {
+    pub title: SharedString,
+    pub text: SharedString,
+    /// The one tunnel whose details show the same message.
+    pub about: Option<SharedString>,
+    /// Not an error: the user decided against it.
+    pub quiet: bool,
+}
+
+impl Notice {
+    pub fn new(title: impl Into<SharedString>, failure: &Failure) -> Self {
+        let quiet = *failure == Failure::NotAuthorized;
+        Self { title: title.into(), text: failure.message().into(), about: None, quiet }
+    }
+}
+
+struct Pending {
+    /// Tells an operation apart from the one that replaced it.
+    id: u64,
+    phase: Phase,
+}
+
+pub struct Store {
+    pub backend: Backend,
+    pub status: Status,
+    tunnels: Vec<Rc<Tunnel>>,
+    hidden: BTreeSet<String>,
+    pending: HashMap<SharedString, Pending>,
+    autostart: HashMap<SharedString, bool>,
+    /// Why the last attempt to connect failed.
+    failures: HashMap<SharedString, SharedString>,
+    next_id: u64,
+    listing: bool,
+    /// Something changed while listing, so that answer may already be old.
+    stale: bool,
+    changes: Option<Task<()>>,
+    _links: Task<()>,
+}
+
+impl EventEmitter<Notice> for Store {}
+
+impl Store {
+    pub fn new(hidden: BTreeSet<String>, cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
+            backend: Backend::default(),
+            status: Status::Loading,
+            tunnels: Vec::new(),
+            hidden,
+            pending: HashMap::new(),
+            autostart: HashMap::new(),
+            failures: HashMap::new(),
+            next_id: 0,
+            listing: false,
+            stale: false,
+            changes: None,
+            _links: watch_links(cx),
+        };
+        this.refresh(cx);
+        this
+    }
+
+    /// Sorted by name, without the hidden ones.
+    pub fn tunnels(&self) -> &[Rc<Tunnel>] {
+        &self.tunnels
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Rc<Tunnel>> {
+        self.tunnels.iter().find(|tunnel| tunnel.name == name)
+    }
+
+    pub fn phase(&self, tunnel: &Tunnel) -> Phase {
+        match self.pending.get(&tunnel.name) {
+            // The others of its batch may take longer.
+            Some(Pending { phase: Phase::Connecting, .. }) if tunnel.info.active => Phase::Connected,
+            Some(pending) => pending.phase,
+            None if tunnel.info.active => Phase::Connected,
+            None => Phase::Disconnected,
+        }
+    }
+
+    pub fn is_deleting(&self, name: &str) -> bool {
+        self.pending.get(name).is_some_and(|pending| pending.phase == Phase::Deleting)
+    }
+
+    pub fn autostart(&self, tunnel: &Tunnel) -> bool {
+        self.autostart.get(&tunnel.name).copied().unwrap_or(tunnel.info.autostart)
+    }
+
+    pub fn failure(&self, name: &str) -> Option<&SharedString> {
+        self.failures.get(name)
+    }
+
+    pub fn connected(&self) -> Vec<SharedString> {
+        self.tunnels.iter().filter(|tunnel| tunnel.info.active).map(|tunnel| tunnel.name.clone()).collect()
+    }
+
+    pub fn is_listing(&self) -> bool {
+        self.listing || matches!(self.status, Status::Loading)
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.changes.is_some() {
+            self.list(cx);
+            return;
+        }
+        // Subscribe first and list second, so that no change is lost in between.
+        let subscription = self.backend.changes(cx);
+        self.changes = Some(cx.spawn(async move |this, cx| {
+            match subscription.await {
+                Ok(mut changes) => {
+                    while this.update(cx, |this, cx| this.list(cx)).is_ok() && changes.next().await.is_some()
+                    {
+                    }
+                }
+                Err(failure) => drop(this.update(cx, |this, cx| this.listed(Err(failure), cx))),
+            }
+            let _ = this.update(cx, |this, _| this.changes = None);
+        }));
+    }
+
+    fn list(&mut self, cx: &mut Context<Self>) {
+        if self.listing {
+            self.stale = true;
+            return;
+        }
+        self.listing = true;
+        let call = self.backend.read(cx, async |manager| manager.list_tunnels().await);
+        cx.spawn(async move |this, cx| {
+            let result = call.await;
+            this.update(cx, |this, cx| {
+                this.listing = false;
+                let stale = mem::take(&mut this.stale);
+                if !stale || !matches!(this.status, Status::Ready) {
+                    this.listed(result, cx);
+                }
+                if stale {
+                    this.list(cx);
+                }
+            })
+        })
+        .detach();
+    }
+
+    fn listed(&mut self, result: Result<Vec<TunnelInfo>, Failure>, cx: &mut Context<Self>) {
+        let was_ready = matches!(self.status, Status::Ready);
+        let infos = match result {
+            Ok(infos) => infos,
+            Err(failure) if was_ready => {
+                cx.emit(Notice::new("Could not refresh the tunnels", &failure));
+                return;
+            }
+            Err(failure) => {
+                self.status = Status::Failed(failure);
+                cx.notify();
+                return;
+            }
+        };
+        let shown = infos.into_iter().filter(|info| !self.hidden.contains(&info.name));
+        let mut known: HashMap<_, _> =
+            self.tunnels.iter().map(|tunnel| (tunnel.name.clone(), tunnel.clone())).collect();
+        let tunnels: Vec<_> = shown
+            .map(|info| match known.remove(info.name.as_str()) {
+                Some(tunnel) if tunnel.info == info => tunnel,
+                _ => Rc::new(Tunnel::new(info)),
+            })
+            .collect();
+        let unchanged = tunnels.len() == self.tunnels.len()
+            && tunnels.iter().zip(&self.tunnels).all(|(new, old)| Rc::ptr_eq(new, old));
+        if was_ready && unchanged {
+            return;
+        }
+        self.tunnels = tunnels;
+        self.status = Status::Ready;
+        let Self { failures, tunnels, .. } = self;
+        failures.retain(|name, _| tunnels.iter().any(|tunnel| tunnel.name == *name && !tunnel.info.active));
+        cx.notify();
+    }
+
+    /// Connects or disconnects those that are not already in that state or on the way to it.
+    /// Disconnecting cancels a connection attempt.
+    pub fn set_active(
+        &mut self,
+        names: impl IntoIterator<Item = SharedString>,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let switchable = |tunnel: &Rc<Tunnel>| {
+            let phase = self.phase(tunnel);
+            phase != Phase::Deleting && phase.is_on() != active
+        };
+        let names: Vec<_> = names.into_iter().filter(|name| self.get(name).is_some_and(switchable)).collect();
+        let phase = if active { Phase::Connecting } else { Phase::Disconnecting };
+        let Some(id) = self.begin(&names, phase, cx) else { return };
+        let request: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+        let call = self.backend.call(cx, async move |manager| manager.set_active(&request, active).await);
+        let doing = if active { "connect" } else { "disconnect" };
+        self.finish(id, doing, names, call, cx, move |this, name| {
+            this.edit(name, |info| info.active = active);
+        });
+    }
+
+    pub fn delete(&mut self, mut names: Vec<SharedString>, cx: &mut Context<Self>) {
+        names.retain(|name| !self.is_deleting(name));
+        let Some(id) = self.begin(&names, Phase::Deleting, cx) else { return };
+        let request: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+        let call = self.backend.call(cx, async move |manager| manager.delete_tunnels(&request).await);
+        self.finish(id, "delete", names, call, cx, |this, name| {
+            this.tunnels.retain(|tunnel| tunnel.name != *name);
+        });
+    }
+
+    fn begin(&mut self, names: &[SharedString], phase: Phase, cx: &mut Context<Self>) -> Option<u64> {
+        if names.is_empty() {
+            return None;
+        }
+        self.next_id += 1;
+        for name in names {
+            self.pending.insert(name.clone(), Pending { id: self.next_id, phase });
+            self.failures.remove(name);
+        }
+        cx.notify();
+        Some(self.next_id)
+    }
+
+    /// Waits for a batch. `apply` writes a success into the local state, so that nothing flickers
+    /// until the daemon has listed the tunnels again.
+    fn finish(
+        &mut self,
+        id: u64,
+        doing: &'static str,
+        names: Vec<SharedString>,
+        call: Task<Result<Vec<Outcome>, Failure>>,
+        cx: &mut Context<Self>,
+        apply: impl Fn(&mut Self, &SharedString) + 'static,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let result = call.await;
+            this.update(cx, |this, cx| {
+                // Those that were switched again in the meantime belong to a later operation.
+                let current: Vec<_> = names
+                    .into_iter()
+                    .filter(|name| this.pending.get(name).is_some_and(|pending| pending.id == id))
+                    .collect();
+                for name in &current {
+                    this.pending.remove(name);
+                }
+                match result {
+                    Ok(outcomes) => {
+                        let mut failed = Vec::new();
+                        for name in &current {
+                            match outcomes.iter().find(|outcome| outcome.name == *name) {
+                                Some(outcome) if !outcome.error.is_empty() => {
+                                    let error = SharedString::from(format::sentence(&outcome.error));
+                                    if doing == "connect" {
+                                        this.failures.insert(name.clone(), error.clone());
+                                    }
+                                    failed.push((name.clone(), error));
+                                }
+                                _ => apply(this, name),
+                            }
+                        }
+                        if let Some(notice) = failed_notice(doing, &failed, current.len()) {
+                            cx.emit(notice);
+                        }
+                    }
+                    Err(failure) if !current.is_empty() => {
+                        let title = match &current[..] {
+                            [name] => format!("Could not {doing} {name}"),
+                            _ => format!("Could not {doing} {} tunnels", current.len()),
+                        };
+                        cx.emit(Notice::new(title, &failure));
+                    }
+                    Err(_) => {}
+                }
+                this.refresh(cx);
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+
+    pub fn set_autostart(&mut self, name: SharedString, enabled: bool, cx: &mut Context<Self>) {
+        // One change at a time, so that the last click is also the last write.
+        if self.autostart.contains_key(&name) {
+            return;
+        }
+        self.autostart.insert(name.clone(), enabled);
+        cx.notify();
+        let request = name.to_string();
+        let call = self.backend.call(cx, async move |manager| manager.set_autostart(&request, enabled).await);
+        cx.spawn(async move |this, cx| {
+            let result = call.await;
+            this.update(cx, |this, cx| {
+                this.autostart.remove(&name);
+                match result {
+                    Ok(()) => this.edit(&name, |info| info.autostart = enabled),
+                    Err(failure) => {
+                        cx.emit(Notice::new(format!("Could not change {name}"), &failure));
+                    }
+                }
+                this.refresh(cx);
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+
+    fn edit(&mut self, name: &str, change: impl FnOnce(&mut TunnelInfo)) {
+        if let Some(tunnel) = self.tunnels.iter_mut().find(|tunnel| tunnel.name == name) {
+            let mut info = tunnel.info.clone();
+            change(&mut info);
+            *tunnel = Rc::new(Tunnel::new(info));
+        }
+    }
+}
+
+fn failed_notice(doing: &str, failed: &[(SharedString, SharedString)], total: usize) -> Option<Notice> {
+    let (title, text, about) = match failed {
+        [] => return None,
+        [(name, error)] => {
+            // Only this failure stays on screen in the details.
+            let about = (doing == "connect").then(|| name.clone());
+            (format!("Could not {doing} {name}"), error.clone(), about)
+        }
+        _ => {
+            let names: Vec<_> = failed.iter().take(5).map(|(name, _)| name.as_str()).collect();
+            let more = if failed.len() > names.len() { ", …" } else { "" };
+            let title = format!("Could not {doing} {} of {total} tunnels", failed.len());
+            (title, format!("{}{more}", names.join(", ")).into(), None)
+        }
+    };
+    Some(Notice { title: title.into(), text, about, quiet: false })
+}
+
+/// Refreshes when a WireGuard interface comes or goes, whoever caused it. The kernel wakes the
+/// thread, so it costs nothing in between.
+fn watch_links(cx: &mut Context<Store>) -> Task<()> {
+    let (sender, mut changes) = mpsc::unbounded();
+    thread::spawn(move || {
+        let watch = || {
+            let mut watcher = LinkWatcher::new()?;
+            loop {
+                watcher.wait()?;
+                if sender.unbounded_send(Ok(())).is_err() {
+                    return Ok(());
+                }
+            }
+        };
+        let result: std::io::Result<()> = watch();
+        if let Err(error) = result {
+            let _ = sender.unbounded_send(Err(error.to_string()));
+        }
+    });
+    cx.spawn(async move |this, cx| {
+        while let Some(change) = changes.next().await {
+            let updated = this.update(cx, |this, cx| match change {
+                Ok(()) => this.refresh(cx),
+                Err(error) => cx.emit(Notice {
+                    title: "Changes made by other programs are not noticed".into(),
+                    text: error.into(),
+                    about: None,
+                    quiet: false,
+                }),
+            });
+            if updated.is_err() {
+                break;
+            }
+        }
+    })
+}

@@ -1,6 +1,7 @@
 //! Per-user preferences, shared by the GUI and the tray agent.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{collections::BTreeSet, env, fs, io, io::Write as _, path::PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,28 +41,53 @@ impl Settings {
         Some(config.join("wgrs/settings.json"))
     }
 
-    /// Falls back to the defaults when the file is missing or unreadable.
+    /// Settings that are missing or that this version does not understand have their defaults.
     pub fn load() -> Self {
-        Self::path()
-            .and_then(|path| fs::read(path).ok())
-            .and_then(|json| serde_json::from_slice(&json).ok())
-            .unwrap_or_default()
+        Self::path().and_then(|path| fs::read(path).ok()).map(|json| Self::parse(&json)).unwrap_or_default()
     }
 
-    /// Replaces the file atomically.
-    pub fn save(&self) -> io::Result<()> {
+    fn parse(json: &[u8]) -> Self {
+        let mut settings = Self::default();
+        let Ok(Value::Object(stored)) = serde_json::from_slice(json) else { return settings };
+        // One value at a time, so that a single bad one does not reset all others.
+        for (key, value) in stored {
+            let Ok(Value::Object(mut merged)) = serde_json::to_value(&settings) else { continue };
+            merged.insert(key, value);
+            if let Ok(valid) = serde_json::from_value(Value::Object(merged)) {
+                settings = valid;
+            }
+        }
+        settings
+    }
+
+    /// Applies `change` to the stored settings and returns the result. The window and the tray may
+    /// do this at the same time, so the current state is read again under a lock.
+    pub fn update(change: impl FnOnce(&mut Self)) -> io::Result<Self> {
         let path = Self::path().ok_or_else(|| io::Error::other("no home directory"))?;
         let dir = path.parent().expect("the path has a directory");
         fs::create_dir_all(dir)?;
-        let temporary = dir.join(format!(".settings.{}.tmp", std::process::id()));
-        let result = fs::File::create(&temporary).and_then(|mut file| {
-            file.write_all(&serde_json::to_vec_pretty(self)?)?;
-            file.sync_all()?;
-            fs::rename(&temporary, &path)
-        });
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result
+        let lock = fs::File::open(dir)?;
+        lock.lock()?;
+
+        let mut settings = Self::load();
+        change(&mut settings);
+        let temporary = dir.join(".settings.json.tmp");
+        let mut file = fs::File::create(&temporary)?;
+        file.write_all(&serde_json::to_vec_pretty(&settings)?)?;
+        file.sync_all()?;
+        fs::rename(&temporary, &path)?;
+        Ok(settings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bad_value_does_not_reset_the_others() {
+        let settings = Settings::parse(br#"{"theme":"sepia","tray":false,"hidden":["work"],"future":1}"#);
+        let expected = Settings { tray: false, hidden: ["work".to_owned()].into(), ..Settings::default() };
+        assert_eq!(settings, expected);
     }
 }

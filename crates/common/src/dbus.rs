@@ -27,7 +27,7 @@ pub mod actions {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TunnelInfo {
     pub name: String,
-    /// The interface exists.
+    /// The interface is up; see [`crate::links::active`].
     pub active: bool,
     /// Connects at boot.
     pub autostart: bool,
@@ -166,8 +166,11 @@ pub trait Manager {
     /// Creates, changes or renames a tunnel and returns its new etag. Needs [`actions::MANAGE`],
     /// and [`actions::HOOKS`] if the config has hooks that the replaced one does not.
     ///
-    /// The file is stored before a reconnect is attempted. If reconnecting fails the result is
-    /// [`Error::Failed`] and the new config stays stored.
+    /// If reconnecting fails the result is [`Error::Failed`] and the new config stays stored.
+    ///
+    /// With `SaveConfig = true`, `wg-quick` replaces the file on disconnect and would undo the
+    /// change. So a reconnect stops such a tunnel before the file is written, and saving it while
+    /// it is active without `reconnect` is refused with [`Error::Failed`].
     #[zbus(allow_interactive_auth)]
     async fn save_tunnel(&self, request: &SaveRequest) -> Result<String, Error>;
 

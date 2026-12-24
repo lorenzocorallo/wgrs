@@ -111,7 +111,7 @@ pub struct Shell {
     editor: Option<(Entity<Editor>, Subscription)>,
     /// They cover everything else, the last one on top.
     pages: Vec<(Page, Subscription)>,
-    /// What had the focus in the editor before a page covered it.
+    /// What had the focus when a dialog or a page covered the editor.
     editing: Option<FocusHandle>,
     /// A config on its way to the editor. Selecting something else gives up on it.
     opening: Option<Task<()>>,
@@ -120,6 +120,8 @@ pub struct Shell {
     /// Keeps shortcuts working when nothing else has the focus.
     focus: FocusHandle,
     question: Option<Question>,
+    /// The focus belongs somewhere else than where it was before the question.
+    refocus: bool,
     /// Messages that the user did not close yet, and the number of the last one.
     unread: Vec<(u64, Notice)>,
     last_notice: u64,
@@ -186,6 +188,7 @@ impl Shell {
             content_open: false,
             focus: cx.focus_handle(),
             question: None,
+            refocus: false,
             unread: Vec::new(),
             last_notice: 0,
             focused: None,
@@ -400,18 +403,29 @@ impl Shell {
 
     /// What had the focus is gone. Shortcuts only work from somewhere inside this view.
     fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if has_dialog(window, cx) {
-            // It gives the focus back when it closes, and if that is too late, this runs again.
+        self.refocus = has_dialog(window, cx);
+        if self.refocus {
+            // See `answered`.
         } else if let Some((page, _)) = self.pages.last() {
             page.enter(window, cx);
         } else if self.editor.is_some() {
-            self.focus_content(window, cx);
+            match self.editing.take() {
+                Some(focused) => focused.focus(window, cx),
+                None => self.focus_content(window, cx),
+            }
         } else if self.store.read(cx).tunnels().is_empty() {
             self.focus.focus(window, cx);
         } else if is_narrow(window) && self.content_open {
             self.focus_content(window, cx);
         } else {
             self.focus_list(window, cx);
+        }
+    }
+
+    /// To be called before something covers the editor.
+    fn remember_editing(&mut self, window: &mut Window, cx: &mut App) {
+        if self.editor.is_some() && self.pages.is_empty() && !has_dialog(window, cx) {
+            self.editing = window.focused(cx);
         }
     }
 
@@ -424,6 +438,7 @@ impl Shell {
 
     fn close_editor(&mut self, cx: &mut Context<Self>) {
         self.editor = None;
+        self.editing = None;
         cx.notify();
     }
 
@@ -484,6 +499,7 @@ impl Shell {
         if has_dialog(window, cx) {
             return;
         }
+        self.remember_editing(window, cx);
         self.question = Some(question.clone());
         match question {
             Question::Discard(leave) => self.ask_to_discard(leave, window, cx),
@@ -494,10 +510,18 @@ impl Shell {
     }
 
     /// For the dialogs to call when they close.
-    fn answered(&self, cx: &Context<Self>) -> impl Fn(&mut App) + Clone + 'static {
+    fn answered(&self, cx: &Context<Self>) -> impl Fn(&mut Window, &mut App) + Clone + 'static {
         let this = cx.weak_entity();
-        move |cx| {
-            let _ = this.update(cx, |this, _| this.question = None);
+        move |window, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.question = None;
+                if this.refocus {
+                    // After the dialog, which gives the focus back to what had it.
+                    cx.defer_in(window, |this, window, cx| this.restore_focus(window, cx));
+                } else if this.pages.is_empty() {
+                    this.editing = None;
+                }
+            });
         }
     }
 
@@ -513,7 +537,7 @@ impl Shell {
                 .ok_text("Discard")
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text("Keep editing")
-                .on_close(move |_, _, cx| answered(cx))
+                .on_close(move |_, window, cx| answered(window, cx))
                 .on_ok(move |_, window, cx| {
                     let _ = this.update(cx, |this, cx| this.leave(leave.clone(), window, cx));
                     true
@@ -536,7 +560,7 @@ impl Shell {
                 .ok_text("Close")
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text("Wait")
-                .on_close(move |_, _, cx| answered(cx))
+                .on_close(move |_, window, cx| answered(window, cx))
                 .on_ok(move |_, window, cx| {
                     let _ = this.update(cx, |this, cx| {
                         if this.is_storing(cx) {
@@ -590,9 +614,9 @@ impl Shell {
                 }
             }
         });
-        editor.update(cx, |editor, cx| editor.enter(window, cx));
         self.editor = Some((editor, subscription));
         self.content_open = true;
+        self.restore_focus(window, cx);
         cx.notify();
     }
 
@@ -677,7 +701,7 @@ impl Shell {
                 .confirm()
                 .ok_text("Delete")
                 .ok_variant(ButtonVariant::Danger)
-                .on_close(move |_, _, cx| answered(cx))
+                .on_close(move |_, window, cx| answered(window, cx))
                 .on_ok(move |_, _, cx| {
                     store.update(cx, |store, cx| store.delete(names.clone(), cx));
                     true
@@ -701,7 +725,7 @@ impl Shell {
             dialog
                 .title("Keyboard shortcuts")
                 .w(px(360.))
-                .on_close(move |_, _, cx| answered(cx))
+                .on_close(move |_, window, cx| answered(window, cx))
                 .child(v_flex().children(rows))
         });
     }
@@ -715,9 +739,7 @@ impl Shell {
     ) {
         let subscription = cx.subscribe_in(view, window, Self::on_page);
         self.set_opening(None, cx);
-        if self.editor.is_some() && self.editing.is_none() {
-            self.editing = window.focused(cx);
-        }
+        self.remember_editing(window, cx);
         self.pages.push((page, subscription));
         self.restore_focus(window, cx);
         cx.notify();
@@ -725,10 +747,7 @@ impl Shell {
 
     fn close_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pages.pop();
-        match self.editing.take_if(|_| self.pages.is_empty()) {
-            Some(focused) if self.editor.is_some() => focused.focus(window, cx),
-            _ => self.restore_focus(window, cx),
-        }
+        self.restore_focus(window, cx);
         cx.notify();
     }
 

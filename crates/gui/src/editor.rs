@@ -17,7 +17,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
     base::input::{Position, RopeExt as _},
     component::{
-        ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         clipboard::Clipboard,
         h_flex,
@@ -397,6 +397,9 @@ impl Editor {
                     this.apply_check(checked, cx);
                 });
                 let _ = this.update_in(cx, |this, window, cx| {
+                    if window.has_active_dialog(cx) {
+                        return;
+                    }
                     let first = this.checked.problems.iter().position(|p| p.severity == Severity::Error);
                     this.jump_to(first.unwrap_or(0), window, cx);
                 });

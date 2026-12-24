@@ -3,7 +3,6 @@
 
 use crate::{
     actions::*,
-    backend::Failure,
     details::{Details, DetailsEvent},
     editor::{Editor, EditorEvent, Stored},
     list::{ListEvent, TunnelList},
@@ -404,23 +403,7 @@ impl Shell {
         let store = self.store.read(cx);
         let page = match &store.status {
             Status::Failed(failure) => {
-                let (title, text) = match failure {
-                    Failure::NotInstalled => (
-                        "The wgrs service is not installed",
-                        "wgrs needs its system service, wgrsd, to manage tunnels. \
-                         Install the wgrs package again, then retry."
-                            .to_owned(),
-                    ),
-                    Failure::NotAuthorized => (
-                        "You are not allowed to see the tunnels",
-                        "Ask an administrator for access, or use wgrs from a local session.".to_owned(),
-                    ),
-                    Failure::Unreachable(detail) => (
-                        "The wgrs service does not answer",
-                        format!("Check it with “systemctl status wgrsd”, then retry. ({detail})"),
-                    ),
-                    other => ("Could not list the tunnels", other.message()),
-                };
+                let (title, text) = failure.explain_no_list();
                 let busy = store.is_listing();
                 let retry = Button::new("retry")
                     .label(if busy { "Trying…" } else { "Retry" })

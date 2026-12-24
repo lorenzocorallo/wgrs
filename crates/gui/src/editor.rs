@@ -617,7 +617,7 @@ impl Editor {
     fn message(&self, cx: &mut Context<Self>) -> Option<Div> {
         Some(match self.message.as_ref()? {
             Message::Hint(text) => banner(Tone::Neutral, *text, None, cx),
-            Message::Failed(failure @ Failure::NotAuthorized) => {
+            Message::Failed(failure @ Failure::NotAuthorized(_)) => {
                 banner(Tone::Neutral, failure.message(), None, cx)
             }
             Message::Failed(failure) => banner(Tone::Error, failure.message(), None, cx),

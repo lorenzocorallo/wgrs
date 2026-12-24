@@ -93,7 +93,7 @@ pub struct Notice {
 
 impl Notice {
     pub fn new(title: impl Into<SharedString>, failure: &Failure) -> Self {
-        let quiet = *failure == Failure::NotAuthorized;
+        let quiet = matches!(failure, Failure::NotAuthorized(_));
         Self { title: title.into(), text: failure.message().into(), about: Vec::new(), quiet }
     }
 

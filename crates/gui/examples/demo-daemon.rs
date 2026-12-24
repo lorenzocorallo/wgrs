@@ -126,7 +126,7 @@ impl Manager {
 
     fn authorize(&self, names: &[String]) -> Result<()> {
         match self.denied || names.iter().any(|name| name == "locked") {
-            true => Err(Error::NotAuthorized("not authorised".into())),
+            true => Err(Error::NotAuthorized("authentication was cancelled".into())),
             false => Ok(()),
         }
     }

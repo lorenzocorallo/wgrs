@@ -21,8 +21,8 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(20);
 pub enum Failure {
     NotInstalled,
     Unreachable(String),
-    /// Also when the user dismissed the password prompt.
-    NotAuthorized,
+    /// Also when the user dismissed the password prompt. With the reason, as a sentence without its end.
+    NotAuthorized(String),
     Exists,
     Conflict,
     Other(String),
@@ -33,10 +33,31 @@ impl Failure {
         match self {
             Self::NotInstalled => "The wgrs service is not installed.".into(),
             Self::Unreachable(_) => "The wgrs service does not answer.".into(),
-            Self::NotAuthorized => "Not authorised. Nothing was changed.".into(),
+            Self::NotAuthorized(reason) => format!("{reason}. Nothing was changed."),
             Self::Exists => "This name is already in use.".into(),
             Self::Conflict => "The tunnel was changed by another program.".into(),
             Self::Other(message) => message.clone(),
+        }
+    }
+
+    /// What it means for the user if the tunnels cannot be listed, and what to do about it.
+    pub fn explain_no_list(&self) -> (&'static str, String) {
+        match self {
+            Self::NotInstalled => (
+                "The wgrs service is not installed",
+                "wgrs needs its system service, wgrsd, to manage tunnels. Install the wgrs package again, \
+                 then retry."
+                    .into(),
+            ),
+            Self::NotAuthorized(_) => (
+                "You are not allowed to see the tunnels",
+                "Ask an administrator for access, or use wgrs from a local session.".into(),
+            ),
+            Self::Unreachable(detail) => (
+                "The wgrs service does not answer",
+                format!("Check it with “systemctl status wgrsd”, then retry. ({detail})"),
+            ),
+            other => ("Could not list the tunnels", other.message()),
         }
     }
 }
@@ -45,7 +66,7 @@ impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         match error {
             Error::ZBus(error) => error.into(),
-            Error::NotAuthorized(_) => Self::NotAuthorized,
+            Error::NotAuthorized(reason) => Self::NotAuthorized(format::sentence(&reason)),
             Error::Exists(_) => Self::Exists,
             Error::Conflict(_) => Self::Conflict,
             Error::InvalidName(m) | Error::InvalidConfig(m) | Error::NotFound(m) | Error::Failed(m) => {
@@ -61,7 +82,7 @@ impl From<zbus::Error> for Failure {
             fdo::Error::ServiceUnknown(_) | fdo::Error::NameHasNoOwner(_) => Self::NotInstalled,
             fdo::Error::AccessDenied(_)
             | fdo::Error::AuthFailed(_)
-            | fdo::Error::InteractiveAuthorizationRequired(_) => Self::NotAuthorized,
+            | fdo::Error::InteractiveAuthorizationRequired(_) => Self::NotAuthorized("Access denied".into()),
             other => Self::Unreachable(other.to_string()),
         }
     }

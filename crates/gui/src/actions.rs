@@ -7,6 +7,7 @@ actions!(
     [
         // Everywhere
         NewTunnel,
+        ImportFiles,
         OpenSettings,
         EditTunnel,
         HideSelected,
@@ -38,6 +39,7 @@ pub fn bind_keys(cx: &mut App) {
     let list = Some("TunnelList");
     cx.bind_keys([
         KeyBinding::new("ctrl-n", NewTunnel, shell),
+        KeyBinding::new("ctrl-o", ImportFiles, shell),
         KeyBinding::new("ctrl-,", OpenSettings, shell),
         KeyBinding::new("ctrl-e", EditTunnel, shell),
         KeyBinding::new("ctrl-s", Save, shell),
@@ -63,7 +65,7 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 /// For the overview, in the order people need them.
-pub const SHORTCUTS: [(&str, &[&str]); 13] = [
+pub const SHORTCUTS: [(&str, &[&str]); 14] = [
     ("Choose a tunnel", &["up", "down"]),
     ("Connect or disconnect", &["space"]),
     ("Show details", &["enter"]),
@@ -71,6 +73,7 @@ pub const SHORTCUTS: [(&str, &[&str]); 13] = [
     ("Select all", &["ctrl-a"]),
     ("Filter", &["ctrl-f"]),
     ("New tunnel", &["ctrl-n"]),
+    ("Import", &["ctrl-o"]),
     ("Edit", &["ctrl-e"]),
     ("Delete", &["delete"]),
     ("Save", &["ctrl-s"]),

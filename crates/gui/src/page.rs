@@ -1,4 +1,5 @@
-//! What pages have in common: they cover the window until they are closed, with a title above.
+//! What import and settings have in common: they cover the window until they are
+//! closed, with a title above and the actions below.
 
 use crate::actions::Back;
 use gpui_kit::{
@@ -12,8 +13,24 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
+use std::{env, path::PathBuf};
+
 /// Wide enough for keys and addresses, narrow enough to connect a row with its button.
 const COLUMN: Pixels = px(640.);
+
+pub const NO_DIALOG: &str = "There is no file dialog on this system. Install a desktop portal for files, \
+                             such as xdg-desktop-portal-gtk, or type a path here.";
+
+pub enum PageEvent {
+    Close,
+    /// The work goes on elsewhere on the page, and the focus should follow.
+    Focus,
+    /// These tunnels were stored. If that was all, the page is `done`.
+    Imported {
+        names: Vec<SharedString>,
+        done: bool,
+    },
+}
 
 pub fn page(title: impl Into<SharedString>, closable: bool, content: impl IntoElement, cx: &App) -> Div {
     let header = h_flex()
@@ -45,6 +62,27 @@ pub fn page(title: impl Into<SharedString>, closable: bool, content: impl IntoEl
         .child(div().flex_1().min_h_0().w_full().child(content))
 }
 
+/// The bar at the bottom of a page. Its content lines up with the column above.
+pub fn footer(content: Div, cx: &App) -> Div {
+    div()
+        .flex_none()
+        .w_full()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .child(column().py_3().child(content.flex().flex_wrap().items_center().justify_end().gap_2()))
+}
+
 pub fn column() -> Div {
     div().w_full().max_w(COLUMN).mx_auto().px_5()
+}
+
+/// A path as people type it: `~` works, and everything else starts in the home directory, too.
+pub fn typed_path(text: &str) -> PathBuf {
+    let text = text.trim();
+    let home = env::home_dir().unwrap_or_default();
+    match text.strip_prefix('~') {
+        Some("") => home,
+        Some(rest) if rest.starts_with('/') => home.join(&rest[1..]),
+        _ => home.join(text),
+    }
 }

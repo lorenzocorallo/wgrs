@@ -1,13 +1,13 @@
 //! The settings page.
 
 use crate::{
-    page::{column, page},
+    page::{PageEvent, column, page},
     preferences::Preferences,
     state::Store,
     widgets::segmented,
 };
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
     component::{
         ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, h_flex,
@@ -77,6 +77,8 @@ pub struct SettingsPage {
     focus: FocusHandle,
     _subscriptions: [Subscription; 2],
 }
+
+impl EventEmitter<PageEvent> for SettingsPage {}
 
 impl SettingsPage {
     pub fn new(store: Entity<Store>, preferences: Entity<Preferences>, cx: &mut Context<Self>) -> Self {

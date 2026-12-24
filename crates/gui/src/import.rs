@@ -1,0 +1,866 @@
+//! Importing configs and backups: reads the files, shows what is in them, and stores what the user
+//! wants to have.
+
+use crate::{
+    backend::Failure,
+    format,
+    page::{self, NO_DIALOG, PageEvent, column, footer, page},
+    state::Store,
+    widgets::{Tone, banner, segmented},
+};
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState,
+    ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _, Subscription, Window,
+    component::{
+        ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
+        button::{Button, ButtonVariants as _},
+        checkbox::Checkbox,
+        h_flex,
+        input::{Input, InputEvent, InputState},
+        scroll::ScrollableElement as _,
+        v_flex,
+    },
+    div, list,
+    prelude::FluentBuilder as _,
+    px,
+};
+use std::{
+    collections::HashSet,
+    mem,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use wgrs_backup::{Error, Import, ImportedTunnel};
+use wgrs_common::dbus::NamedConfig;
+use wgrs_core::TunnelName;
+use zeroize::{Zeroize as _, Zeroizing};
+
+/// The content of a file, kept until its passphrase is known.
+struct Source {
+    file: String,
+    bytes: Zeroizing<Vec<u8>>,
+}
+
+/// What a tunnel in `Importer::found` looks like in the list.
+struct Row {
+    checked: bool,
+    /// The file is not called like the tunnel that it asks for.
+    renamed: bool,
+    summary: SharedString,
+    has_hooks: bool,
+    /// Why it cannot be imported.
+    problem: Option<SharedString>,
+    /// Why importing it failed.
+    failure: Option<SharedString>,
+    /// It was in a request that the service refused as a whole. So if it is missing in the next one,
+    /// that may be to import it later.
+    postponed: bool,
+}
+
+impl Row {
+    fn new(tunnel: &ImportedTunnel) -> Self {
+        let parsed = wgrs_core::parse(&tunnel.config);
+        let problem = parsed.first_error().map(|error| {
+            // The same words as in the list, see `TunnelInfo::problem`.
+            format::sentence(&format!("line {}: {}", error.line + 1, error.message)).into()
+        });
+        let interface = &parsed.config.interface;
+        let address = interface.addresses.first().map(|address| address.to_string());
+        let endpoint = parsed.config.peers.iter().find_map(|peer| peer.endpoint.clone());
+        let summary: Vec<_> = address.into_iter().chain(endpoint).collect();
+        let file = tunnel.file.rsplit(['/', '\\']).next().unwrap_or_default();
+        Self {
+            checked: problem.is_none(),
+            renamed: file != format!("{}.conf", tunnel.wanted),
+            summary: summary.join(" · ").into(),
+            has_hooks: !interface.hooks.is_empty(),
+            problem,
+            failure: None,
+            postponed: false,
+        }
+    }
+}
+
+enum Loaded {
+    Tunnels(Import, Vec<Row>),
+    Locked(Arc<Source>),
+    Unreadable(Unreadable),
+}
+
+struct Unreadable {
+    file: SharedString,
+    reason: SharedString,
+}
+
+fn load(path: &Path) -> Loaded {
+    let file = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+    match wgrs_backup::read_file(path) {
+        Ok(bytes) => {
+            let source = Arc::new(Source { file, bytes });
+            open(&source, None).unwrap_or(Loaded::Locked(source))
+        }
+        Err(error) => unreadable(&file, &error),
+    }
+}
+
+/// `None` if this takes another passphrase.
+fn open(source: &Source, passphrase: Option<&str>) -> Option<Loaded> {
+    Some(match wgrs_backup::import(&source.bytes, &source.file, passphrase) {
+        Ok(import) => {
+            let rows = import.tunnels.iter().map(Row::new).collect();
+            Loaded::Tunnels(import, rows)
+        }
+        Err(Error::PassphraseNeeded | Error::WrongPassphrase) => return None,
+        Err(error) => unreadable(&source.file, &error),
+    })
+}
+
+fn unreadable(file: &str, error: &Error) -> Loaded {
+    let reason = format::sentence(&error.to_string()).into();
+    Loaded::Unreadable(Unreadable { file: file.to_owned().into(), reason })
+}
+
+/// Where the files come from, as long as there are none.
+#[derive(PartialEq)]
+enum Choosing {
+    InDialog,
+    /// The user types a path.
+    ByHand {
+        no_dialog: bool,
+    },
+}
+
+pub struct Importer {
+    store: Entity<Store>,
+    choosing: Choosing,
+    path: Entity<InputState>,
+    /// The file dialog is open.
+    asking: bool,
+    /// Files being read, or one being decrypted.
+    reading: usize,
+    /// Encrypted files. The first one is waiting for its passphrase.
+    locked: Vec<Arc<Source>>,
+    passphrase: Entity<InputState>,
+    wrong_passphrase: bool,
+    found: Import,
+    /// Belong to the tunnels in `found`.
+    rows: Vec<Row>,
+    names: Vec<TunnelName>,
+    unreadable: Vec<Unreadable>,
+    /// Existing tunnels that the user wants to have replaced.
+    replace: HashSet<TunnelName>,
+    storing: bool,
+    /// Those of the last attempt that worked, if others did not.
+    stored: Vec<SharedString>,
+    failure: Option<Failure>,
+    /// The messages, then `rows`, then `unreadable`.
+    list: ListState,
+    /// The button that goes on.
+    confirm: FocusHandle,
+    /// The preview around its controls. No key confirms anything from there.
+    preview: FocusHandle,
+    /// There are files here that the user did not choose on this page. They can appear while somebody is
+    /// typing, so `confirm` does not get the focus by itself until the user has pressed it once.
+    from_outside: bool,
+    _subscriptions: [Subscription; 3],
+}
+
+impl EventEmitter<PageEvent> for Importer {}
+
+impl Importer {
+    /// Without files, asks for some. With files, see [`Self::receive`].
+    pub fn new(
+        files: Vec<PathBuf>,
+        store: Entity<Store>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let path = cx.new(|cx| InputState::new(window, cx).placeholder("~/Downloads/tunnel.conf"));
+        let passphrase = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Passphrase"));
+        let subscriptions = [
+            // Tunnels that come and go decide about the names.
+            cx.observe(&store, |this, _, cx| this.update_names(cx)),
+            cx.subscribe(&path, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.read_typed(cx);
+                }
+            }),
+            cx.subscribe_in(&passphrase, window, |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change if this.wrong_passphrase => {
+                    this.wrong_passphrase = false;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.unlock(window, cx),
+                _ => {}
+            }),
+        ];
+        let mut this = Self {
+            store,
+            choosing: Choosing::InDialog,
+            path,
+            asking: false,
+            reading: 0,
+            locked: Vec::new(),
+            passphrase,
+            wrong_passphrase: false,
+            found: Import::default(),
+            rows: Vec::new(),
+            names: Vec::new(),
+            unreadable: Vec::new(),
+            replace: HashSet::new(),
+            storing: false,
+            stored: Vec::new(),
+            failure: None,
+            list: ListState::new(1, ListAlignment::Top, px(200.)),
+            confirm: cx.focus_handle().tab_stop(true),
+            preview: cx.focus_handle(),
+            from_outside: false,
+            _subscriptions: subscriptions,
+        };
+        if files.is_empty() {
+            this.choose(cx);
+        } else {
+            this.receive(files, cx);
+        }
+        this
+    }
+
+    /// Whether the page has to stay open for now.
+    pub fn is_storing(&self) -> bool {
+        self.storing
+    }
+
+    /// Puts the focus where the work is.
+    pub fn enter(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = if !self.locked.is_empty() {
+            &self.passphrase
+        } else if self.is_empty() && self.choosing != Choosing::InDialog {
+            &self.path
+        } else if self.from_outside && !self.is_empty() {
+            return self.preview.focus(window, cx);
+        } else {
+            return self.confirm.focus(window, cx);
+        };
+        input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// To be called when the focus did not come to this page because of something that the user did here.
+    /// Then the next key may be meant for something else, and it must not import anything.
+    pub fn leave_confirm(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.confirm.is_focused(window) && !self.is_empty() {
+            self.preview.focus(window, cx);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.rows.is_empty() && self.unreadable.is_empty() && self.reading == 0
+    }
+
+    /// Opens the file dialog.
+    pub fn choose(&mut self, cx: &mut Context<Self>) {
+        self.choosing = Choosing::InDialog;
+        cx.notify();
+        if mem::replace(&mut self.asking, true) {
+            return;
+        }
+        let options = PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Import".into()),
+        };
+        let answer = cx.prompt_for_paths(options);
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            this.update(cx, |this, cx| {
+                this.asking = false;
+                match answer {
+                    Ok(Ok(Some(files))) if !files.is_empty() => this.read(files, cx),
+                    // Cancelled, or a portal that could not open a dialog, which looks the same. So do
+                    // not just go away.
+                    Ok(Ok(_)) if this.choosing == Choosing::InDialog => this.choose_by_hand(false, cx),
+                    Ok(Ok(_)) => {}
+                    Ok(Err(_)) | Err(_) => this.choose_by_hand(true, cx),
+                }
+            })
+        })
+        .detach();
+    }
+
+    fn choose_by_hand(&mut self, no_dialog: bool, cx: &mut Context<Self>) {
+        self.choosing = Choosing::ByHand { no_dialog };
+        cx.emit(PageEvent::Focus);
+        cx.notify();
+    }
+
+    fn read_typed(&mut self, cx: &mut Context<Self>) {
+        let path = self.path.read(cx).value();
+        if !path.trim().is_empty() && self.reading == 0 {
+            self.read(vec![page::typed_path(&path)], cx);
+        }
+    }
+
+    /// Takes files that another process sent or that were dropped on the window.
+    pub fn receive(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.from_outside = true;
+        // A dialog that is open now would give the focus back to the button.
+        self.confirm = cx.focus_handle().tab_stop(true);
+        self.read(files, cx);
+        cx.emit(PageEvent::Focus);
+    }
+
+    /// Adds the content of files to what is here already.
+    fn read(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let loading =
+            cx.background_spawn(async move { files.iter().map(|path| load(path)).collect::<Vec<_>>() });
+        self.reading += 1;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let loaded = loading.await;
+            this.update(cx, |this, cx| {
+                this.reading -= 1;
+                for loaded in loaded {
+                    this.add(loaded);
+                }
+                this.update_names(cx);
+                cx.emit(PageEvent::Focus);
+            })
+        })
+        .detach();
+    }
+
+    fn add(&mut self, loaded: Loaded) {
+        match loaded {
+            Loaded::Tunnels(import, rows) => {
+                self.found.tunnels.extend(import.tunnels);
+                self.rows.extend(rows);
+                self.unreadable.extend(import.skipped.into_iter().map(|skipped| Unreadable {
+                    reason: format::sentence(&skipped.reason.to_string()).into(),
+                    file: skipped.file.into(),
+                }));
+            }
+            Loaded::Locked(source) => self.locked.push(source),
+            Loaded::Unreadable(unreadable) => self.unreadable.push(unreadable),
+        }
+    }
+
+    fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let passphrase = Zeroizing::new(self.passphrase.read(cx).value().to_string());
+        if passphrase.is_empty() || self.reading > 0 || self.locked.is_empty() {
+            return;
+        }
+        let source = self.locked[0].clone();
+        let opening = cx.background_spawn(async move { open(&source, Some(&passphrase)) });
+        self.reading += 1;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let loaded = opening.await;
+            this.update_in(cx, |this, window, cx| {
+                this.reading -= 1;
+                match loaded {
+                    Some(loaded) => {
+                        this.locked.remove(0);
+                        this.add(loaded);
+                        this.forget_passphrase(window, cx);
+                    }
+                    None => {
+                        this.wrong_passphrase = true;
+                        this.passphrase.update(cx, |input, cx| input.select_all(window, cx));
+                    }
+                }
+                this.update_names(cx);
+                cx.emit(PageEvent::Focus);
+            })
+        })
+        .detach();
+    }
+
+    fn skip_locked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let source = self.locked.remove(0);
+        self.add(unreadable(&source.file, &Error::PassphraseNeeded));
+        self.forget_passphrase(window, cx);
+        self.update_names(cx);
+        cx.emit(PageEvent::Focus);
+    }
+
+    fn forget_passphrase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.wrong_passphrase = false;
+        self.passphrase.update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    fn update_names(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let exists = |name: &TunnelName| store.owner(name.as_str()).is_some();
+        self.names = self.found.names(exists, |name| self.replace.contains(name));
+        let items = 1 + self.rows.len() + self.unreadable.len();
+        if self.list.item_count() == items {
+            self.list.remeasure();
+        } else {
+            self.list.reset(items);
+        }
+        cx.notify();
+    }
+
+    /// Whether a tunnel on this computer already has the name that the file asks for.
+    fn is_taken(&self, row: usize, cx: &App) -> bool {
+        self.store.read(cx).owner(self.found.tunnels[row].wanted.as_str()).is_some()
+    }
+
+    /// The existing names among those that can be imported, each once.
+    fn conflicts(&self, cx: &App) -> HashSet<TunnelName> {
+        let rows =
+            (0..self.rows.len()).filter(|&row| self.rows[row].problem.is_none() && self.is_taken(row, cx));
+        rows.map(|row| self.found.tunnels[row].wanted.clone()).collect()
+    }
+
+    fn set_replace(
+        &mut self,
+        names: impl IntoIterator<Item = TunnelName>,
+        replace: bool,
+        cx: &mut Context<Self>,
+    ) {
+        for name in names {
+            if replace {
+                self.replace.insert(name);
+            } else {
+                self.replace.remove(&name);
+            }
+        }
+        self.update_names(cx);
+    }
+
+    fn checked(&self) -> impl Iterator<Item = usize> {
+        (0..self.rows.len()).filter(|&row| self.rows[row].checked)
+    }
+
+    fn store(&mut self, cx: &mut Context<Self>) {
+        let chosen: Vec<_> = self.checked().collect();
+        if chosen.is_empty() || self.storing || self.reading > 0 {
+            return;
+        }
+        let names: Vec<SharedString> = chosen.iter().map(|&row| self.names[row].to_string().into()).collect();
+        let store = self.store.read(cx);
+        // Names that exist are only in there because the user wants to replace them.
+        let overwrite = names.iter().any(|name| store.owner(name).is_some());
+        let mut request: Vec<_> = chosen
+            .iter()
+            .zip(&names)
+            .map(|(&row, name)| {
+                let config = self.found.tunnels[row].config.to_string();
+                NamedConfig { name: name.to_string(), config }
+            })
+            .collect();
+        let call = store.backend.call(cx, async move |manager| {
+            let result = manager.import_tunnels(&request, overwrite).await;
+            request.iter_mut().for_each(|tunnel| tunnel.config.zeroize());
+            // So that the window can go straight to the result.
+            let tunnels = manager.list_tunnels().await.ok();
+            Ok((result?, tunnels))
+        });
+        self.storing = true;
+        self.from_outside = false;
+        self.failure = None;
+        self.stored.clear();
+        // More can arrive from now on, but the user has not seen that.
+        let seen = (self.rows.len(), self.unreadable.len());
+        self.update_names(cx);
+        cx.spawn(async move |this, cx| {
+            let result = call.await;
+            this.update(cx, |this, cx| {
+                this.storing = false;
+                match result {
+                    Ok((outcomes, tunnels)) => {
+                        let mut errors = outcomes.into_iter().map(|outcome| outcome.error);
+                        for &row in &chosen {
+                            // An answer that is too short does not count as success.
+                            let error = errors.next().unwrap_or_else(|| "No answer from the service".into());
+                            this.rows[row].failure =
+                                (!error.is_empty()).then(|| format::sentence(&error).into());
+                        }
+                        this.store.update(cx, |store, cx| match tunnels {
+                            Some(tunnels) => store.replace(tunnels, cx),
+                            None => store.refresh(cx),
+                        });
+                        this.finish(&chosen, names, seen, cx);
+                    }
+                    Err(failure) => {
+                        chosen.iter().for_each(|&row| this.rows[row].postponed = true);
+                        this.failure = Some(failure);
+                        this.store.update(cx, |store, cx| store.refresh(cx));
+                    }
+                }
+                this.update_names(cx);
+                // To the message.
+                this.list.scroll_to(ListOffset::default());
+                cx.emit(PageEvent::Focus);
+            })
+        })
+        .detach();
+    }
+
+    /// Takes the tunnels that are stored now out of the list. The page is done unless there is something
+    /// left that was neither imported nor refused by the user, who saw the first `rows` and `unreadable`.
+    fn finish(
+        &mut self,
+        chosen: &[usize],
+        names: Vec<SharedString>,
+        (rows, unreadable): (usize, usize),
+        cx: &mut Context<Self>,
+    ) {
+        let failed = |row: usize| self.rows[row].failure.is_some();
+        let keep: Vec<_> = (0..self.rows.len()).map(|row| !chosen.contains(&row) || failed(row)).collect();
+        let is_open =
+            |row: usize| row >= rows || self.rows[row].postponed || chosen.contains(&row) && failed(row);
+        let done = !(0..self.rows.len()).any(|row| keep[row] && is_open(row))
+            && self.unreadable.len() == unreadable
+            && self.locked.is_empty()
+            && self.reading == 0
+            && !self.asking;
+        self.stored =
+            chosen.iter().zip(names).filter(|(row, _)| !keep[**row]).map(|(_, name)| name).collect();
+        let mut kept = keep.iter();
+        self.rows.retain(|_| *kept.next().expect("one per row"));
+        let mut kept = keep.iter();
+        self.found.tunnels.retain(|_| *kept.next().expect("one per row"));
+        cx.emit(PageEvent::Imported { names: self.stored.clone(), done });
+    }
+
+    /// What the last attempt stored, if the page stayed open after it.
+    fn stored_message(&self, cx: &App) -> Option<Div> {
+        let (tone, rest) = if self.rows.iter().any(|row| row.failure.is_some()) {
+            (Tone::Warning, " The others could not be imported.")
+        } else if !self.rows.is_empty() {
+            (Tone::Neutral, " The others are still in this list.")
+        } else {
+            (Tone::Neutral, "")
+        };
+        let text = format!("Imported {}.{rest}", count(&self.stored));
+        (!self.stored.is_empty()).then(|| banner(tone, text, None, cx))
+    }
+
+    fn choose_page(&self, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let content = match self.choosing {
+            Choosing::InDialog => v_flex()
+                .gap_4()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child("Choose WireGuard configs, zip files or a wgrs backup in the file dialog."),
+                )
+                .child(
+                    h_flex().child(
+                        Button::new("by-hand")
+                            .track_focus(&self.confirm)
+                            .outline()
+                            .small()
+                            .label("Type a path instead")
+                            .on_click(cx.listener(|this, _, _, cx| this.choose_by_hand(false, cx))),
+                    ),
+                ),
+            Choosing::ByHand { no_dialog } => v_flex()
+                .gap_4()
+                .when(no_dialog, |content| content.child(banner(Tone::Neutral, NO_DIALOG, None, cx)))
+                .child(div().text_sm().child("Path of a WireGuard config, a zip file or a wgrs backup"))
+                .child(Input::new(&self.path).aria_label("Path")),
+        };
+        let actions = div().when(self.choosing != Choosing::InDialog, |actions| {
+            actions
+                .child(
+                    Button::new("choose")
+                        .label("Choose files…")
+                        .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),
+                )
+                .child(
+                    Button::new("open")
+                        .primary()
+                        .label("Open")
+                        .on_click(cx.listener(|this, _, _, cx| this.read_typed(cx))),
+                )
+        });
+        let content =
+            column().pt_6().child(v_flex().gap_4().children(self.stored_message(cx)).child(content));
+        page("Import tunnels", true, content, cx).child(footer(actions, cx))
+    }
+
+    fn passphrase_page(&self, file: SharedString, cx: &mut Context<Self>) -> Div {
+        let busy = self.reading > 0;
+        let content = v_flex()
+            .gap_3()
+            .child(div().text_sm().child(format!("“{file}” is encrypted.")))
+            .child(
+                Input::new(&self.passphrase)
+                    .mask_toggle()
+                    .disabled(busy)
+                    .aria_label("Passphrase")
+                    .when(self.wrong_passphrase, |input| input.border_color(cx.theme().danger)),
+            )
+            .when(self.wrong_passphrase, |content| {
+                content.child(div().text_sm().text_color(cx.theme().danger).child("Wrong passphrase."))
+            });
+        let actions = div()
+            .when(self.locked.len() > 1 || !self.rows.is_empty(), |actions| {
+                actions.child(
+                    Button::new("skip")
+                        .label("Skip this file")
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.skip_locked(window, cx))),
+                )
+            })
+            .child(
+                Button::new("unlock")
+                    .primary()
+                    .label(if busy { "Opening…" } else { "Open" })
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.unlock(window, cx))),
+            );
+        let content =
+            column().pt_6().child(v_flex().gap_4().children(self.stored_message(cx)).child(content));
+        page("Import tunnels", true, content, cx).child(footer(actions, cx))
+    }
+
+    fn row(&self, row: usize, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let tunnel = &self.found.tunnels[row];
+        let Row { checked, renamed, summary, has_hooks, problem, failure, .. } = &self.rows[row];
+        let name = &self.names[row];
+        let wanted = tunnel.wanted.clone();
+        let taken = problem.is_none() && self.is_taken(row, cx);
+        let replaced = taken && self.replace.contains(&wanted);
+        let note = |text: SharedString| div().text_sm().text_color(theme.muted_foreground).child(text);
+        let warning = |text: SharedString, color| div().text_sm().text_color(color).child(text);
+
+        let source: Option<SharedString> = if *renamed || tunnel.file.contains('/') {
+            Some(format!("From “{}”", tunnel.file).into())
+        } else {
+            None
+        };
+        let conflict = taken.then(|| {
+            let text = match (replaced, name == &wanted) {
+                (true, true) => format!("Replaces “{wanted}” on this computer."),
+                // Two files want to replace the same tunnel.
+                (true, false) => format!("Another file replaces “{wanted}”."),
+                (false, _) => format!("“{wanted}” exists already."),
+            };
+            h_flex().flex_wrap().gap_x_3().gap_y_1().child(div().text_sm().child(text)).child(
+                segmented(("replace", row), ["Keep both", "Replace"], Some(usize::from(replaced)), {
+                    let this = cx.weak_entity();
+                    move |choice, _, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            this.set_replace([wanted.clone()], choice == 1, cx);
+                        });
+                    }
+                })
+                .disabled(self.storing),
+            )
+        });
+        let active =
+            replaced && self.store.read(cx).owner(name.as_str()).is_some_and(|tunnel| tunnel.info.active);
+
+        h_flex()
+            .items_start()
+            .gap_3()
+            .py_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                Checkbox::new(("import", row))
+                    .mt(px(2.))
+                    .checked(*checked)
+                    .disabled(problem.is_some() || self.storing)
+                    .accessibility_label(format!("Import {name}"))
+                    .on_click(cx.listener(move |this, &checked, _, cx| {
+                        this.rows[row].checked = checked;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .font_medium()
+                            .when(problem.is_some(), |name| name.text_color(theme.muted_foreground))
+                            .child(name.to_string()),
+                    )
+                    .children(source.map(note))
+                    .when(!summary.is_empty(), |details| details.child(note(summary.clone()).truncate()))
+                    .children(conflict)
+                    .when(active, |details| {
+                        details.child(note(
+                            "It is connected. The new config is used from the next connection.".into(),
+                        ))
+                    })
+                    .when(*has_hooks && problem.is_none(), |details| {
+                        let text = "Has commands that run as root. This needs an administrator password.";
+                        details.child(warning(text.into(), theme.warning))
+                    })
+                    .children(problem.clone().or(failure.clone()).map(|text| warning(text, theme.danger))),
+            )
+    }
+
+    fn unreadable(&self, index: usize, cx: &App) -> Div {
+        let Unreadable { file, reason } = &self.unreadable[index];
+        v_flex()
+            .gap_1()
+            .py_3()
+            .pl(px(28.))
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(file.clone()))
+            .child(div().text_sm().text_color(cx.theme().danger).child(reason.clone()))
+    }
+
+    fn item(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let item = match index.checked_sub(1) {
+            None => self.messages(cx),
+            Some(row) if row < self.rows.len() => self.row(row, cx),
+            Some(index) => match index - self.rows.len() {
+                index if index < self.unreadable.len() => self.unreadable(index, cx),
+                _ => div(),
+            },
+        };
+        div().w_full().child(column().child(item)).into_any_element()
+    }
+
+    fn messages(&self, cx: &mut Context<Self>) -> Div {
+        let failure = self.failure.as_ref().map(|failure| match failure {
+            Failure::NotAuthorized(reason) => {
+                let hint = if self.checked().any(|row| self.rows[row].has_hooks) {
+                    " Uncheck the tunnels with commands to import the others."
+                } else {
+                    ""
+                };
+                banner(Tone::Neutral, format!("{reason}. Nothing was imported.{hint}"), None, cx)
+            }
+            Failure::Unreachable(_) => {
+                let text = "The wgrs service does not answer. It is not known what was imported.";
+                banner(Tone::Error, text, None, cx)
+            }
+            failure => banner(Tone::Error, failure.message(), None, cx),
+        });
+        let stored = self.stored_message(cx);
+        let conflicts = self.conflicts(cx);
+        let several = (conflicts.len() > 1).then(|| {
+            let replaced = conflicts.iter().filter(|name| self.replace.contains(name)).count();
+            let selected = match replaced {
+                0 => Some(0),
+                all if all == conflicts.len() => Some(1),
+                _ => None,
+            };
+            let text = format!("{} tunnels exist already.", conflicts.len());
+            let this = cx.weak_entity();
+            let choice =
+                segmented("replace-all", ["Keep both", "Replace"], selected, move |choice, _, cx| {
+                    let _ = this.update(cx, |this, cx| this.set_replace(conflicts.clone(), choice == 1, cx));
+                });
+            h_flex()
+                .flex_wrap()
+                .gap_x_3()
+                .gap_y_1()
+                .child(div().text_sm().child(text))
+                .child(choice.disabled(self.storing))
+        });
+        let possible = self.rows.iter().filter(|row| row.problem.is_none()).count();
+        let all = (possible > 1).then(|| {
+            let checked = self.checked().count();
+            div().child(
+                Checkbox::new("all")
+                    .checked(checked == possible)
+                    .disabled(self.storing)
+                    .label(format!("{checked} of {possible} selected"))
+                    .on_click(cx.listener(|this, &checked, _, cx| {
+                        let possible = this.rows.iter_mut().filter(|row| row.problem.is_none());
+                        possible.for_each(|row| row.checked = checked);
+                        cx.notify();
+                    })),
+            )
+        });
+        let messages: Vec<_> = [failure, stored, several, all].into_iter().flatten().collect();
+        v_flex().gap_3().when(!messages.is_empty(), |list| list.pt_4()).children(messages)
+    }
+
+    /// Rows out of sight cannot get the focus, so the keyboard has to be able to scroll.
+    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let page = self.list.viewport_bounds().size.height;
+        let distance = match event.keystroke.key.as_str() {
+            "up" => px(-60.),
+            "down" => px(60.),
+            "pageup" => -page,
+            "pagedown" => page,
+            _ => return,
+        };
+        self.list.scroll_by(distance);
+        cx.notify();
+    }
+
+    fn preview_page(&self, cx: &mut Context<Self>) -> Div {
+        let checked: Vec<_> = self.checked().map(|row| self.names[row].to_string().into()).collect();
+        let label: SharedString = if self.storing {
+            "Importing…".into()
+        } else if self.reading > 0 {
+            "Reading…".into()
+        } else if checked.is_empty() {
+            "Import".into()
+        } else {
+            format!("Import {}", count(&checked)).into()
+        };
+        let content = div()
+            .size_full()
+            .relative()
+            .track_focus(&self.preview)
+            .child(
+                list(self.list.clone(), cx.processor(|this, index, _, cx| this.item(index, cx))).size_full(),
+            )
+            .vertical_scrollbar(&self.list);
+        let actions = div()
+            .child(
+                Button::new("cancel")
+                    .when(self.rows.is_empty(), |button| button.track_focus(&self.confirm))
+                    .label(if self.rows.is_empty() || !self.stored.is_empty() { "Close" } else { "Cancel" })
+                    .disabled(self.storing)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PageEvent::Close))),
+            )
+            .when(!self.rows.is_empty(), |actions| {
+                actions.child(
+                    Button::new("import")
+                        .primary()
+                        .track_focus(&self.confirm)
+                        .label(label)
+                        .disabled(self.storing || self.reading > 0 || checked.is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| this.store(cx))),
+                )
+            });
+        page("Import tunnels", true, content, cx)
+            .on_key_down(cx.listener(Self::on_key))
+            .child(footer(actions, cx))
+    }
+}
+
+/// The name of one, or how many there are.
+fn count(names: &[SharedString]) -> String {
+    match names {
+        [only] => only.to_string(),
+        _ => format!("{} tunnels", names.len()),
+    }
+}
+
+impl Render for Importer {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.locked.first() {
+            Some(source) => self.passphrase_page(source.file.clone().into(), cx),
+            None if !self.rows.is_empty() || !self.unreadable.is_empty() => self.preview_page(cx),
+            None if self.reading > 0 => {
+                let content = column().pt_6().text_sm().child("Reading…").track_focus(&self.preview);
+                page("Import tunnels", true, content, cx).track_focus(&self.confirm)
+            }
+            None => self.choose_page(cx),
+        }
+    }
+}

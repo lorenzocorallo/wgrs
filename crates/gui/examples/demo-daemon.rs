@@ -14,11 +14,13 @@
 //! `XDG_CONFIG_HOME` to keep your settings as they are.
 //!
 //! Some of the tunnels misbehave: `unresolvable` never connects, `locked` acts as if the password
-//! prompt was dismissed, `shared` is changed by somebody else right after it was opened, and
-//! `old-server` has a config with a problem: it connects, but cannot be disconnected or deleted.
+//! prompt was dismissed and cannot be imported, `shared` is changed by somebody else right after it
+//! was opened, and `old-server` has a config with a problem: it connects, but cannot be disconnected or
+//! deleted. Tunnels with very long commands cannot be imported all at once.
 
 use async_io::Timer;
 use std::{
+    collections::BTreeSet,
     collections::hash_map::DefaultHasher,
     env, error,
     f64::consts::TAU,
@@ -34,7 +36,7 @@ use wgrs_common::dbus::{
     Error, NamedConfig, Outcome, PATH, PeerInfo, PeerStats, SERVICE, SaveRequest, TunnelInfo, TunnelStats,
 };
 use wgrs_core::{SecretKey, TunnelName, parse};
-use zbus::object_server::SignalEmitter;
+use zbus::{DBusError as _, object_server::SignalEmitter};
 
 type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -132,6 +134,25 @@ impl Manager {
             true => Err(Error::NotAuthorized("authentication was cancelled".into())),
             false => Ok(()),
         }
+    }
+
+    fn import(&self, name: &str, config: String, overwrite: bool) -> Result<()> {
+        TunnelName::new(name).map_err(|error| Error::InvalidName(error.to_string()))?;
+        if name == "locked" {
+            return Err(Error::Failed("the file is locked".into()));
+        }
+        if let Some(error) = parse(&config).first_error() {
+            return Err(Error::InvalidConfig(format!("line {}: {}", error.line + 1, error.message)));
+        }
+        let mut tunnels = self.tunnels.lock().unwrap();
+        match tunnels.iter_mut().find(|tunnel| tunnel.name == name) {
+            Some(_) if !overwrite => {
+                return Err(Error::Exists(format!("a tunnel named {name} already exists")));
+            }
+            Some(tunnel) => tunnel.config = config,
+            None => tunnels.push(Tunnel::new(name, config)),
+        }
+        Ok(())
     }
 
     async fn activate(&self, name: &str, active: bool) -> Result<(), String> {
@@ -249,6 +270,32 @@ impl Manager {
             connected.map_err(|error| Error::Failed(format!("saved, but not connected: {error}")))?;
         }
         Ok(etag)
+    }
+
+    async fn import_tunnels(
+        &self,
+        tunnels: Vec<NamedConfig>,
+        overwrite: bool,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<Vec<Outcome>> {
+        self.authorize(&[])?;
+        let configs = tunnels.iter().map(|tunnel| parse(&tunnel.config).config);
+        let commands: BTreeSet<_> =
+            configs.flat_map(|config| config.interface.hooks).map(|hook| hook.command).collect();
+        if commands.iter().map(String::len).sum::<usize>() > 1500 {
+            let message =
+                "the commands are too long to show in the password prompt, import fewer tunnels at once";
+            return Err(Error::Failed(message.into()));
+        }
+        pause(400).await;
+        let import = |NamedConfig { name, config }| {
+            let error = self.import(&name, config, overwrite).err();
+            let error = error.as_ref().and_then(|error| error.description()).unwrap_or_default().to_owned();
+            Outcome { name, error }
+        };
+        let outcomes = tunnels.into_iter().map(import).collect();
+        emitter.tunnels_changed().await?;
+        Ok(outcomes)
     }
 
     async fn delete_tunnels(

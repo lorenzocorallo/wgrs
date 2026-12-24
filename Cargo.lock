@@ -8751,6 +8751,7 @@ dependencies = [
  "gpui-kit",
  "lsp-types",
  "serde_json",
+ "wgrs-backup",
  "wgrs-common",
  "wgrs-core",
  "zbus 5.19.0",

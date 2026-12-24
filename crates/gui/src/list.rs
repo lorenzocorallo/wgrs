@@ -443,6 +443,16 @@ impl Render for TunnelList {
                             .flex_1()
                             .cleanable(true)
                             .prefix(gpui_kit::component::Icon::new(IconName::Search).small()),
+                    )
+                    .child(
+                        Button::new("add")
+                            .icon(IconName::Plus)
+                            .accessibility_label("Add tunnels")
+                            .tooltip("Add tunnels")
+                            .dropdown_menu_with_anchor(Anchor::TopRight, |menu, _, _| {
+                                menu.menu("New tunnel", Box::new(NewTunnel))
+                                    .menu("Import…", Box::new(ImportFiles))
+                            }),
                     ),
             )
             .child(

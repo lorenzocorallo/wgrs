@@ -1,11 +1,13 @@
 //! The window's root view: puts list and content next to each other, or one at a time in a small
-//! window, decides what the content is, and covers all of it with the settings.
+//! window, decides what the content is, and covers all of it with pages like the import.
 
 use crate::{
     actions::*,
     details::{Details, DetailsEvent},
     editor::{Editor, EditorEvent, Stored},
+    import::Importer,
     list::{ListEvent, TunnelList},
+    page::PageEvent,
     preferences::Preferences,
     selection::Selection,
     settings::SettingsPage,
@@ -14,9 +16,9 @@ use crate::{
     widgets::{LIST_WIDTH, is_narrow, message_page},
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement, Keystroke, ParentElement as _, Render, SharedString, StyleRefinement, Styled as _,
-    Subscription, Task, Window,
+    AnyElement, AnyView, App, AppContext as _, Context, Entity, EntityId, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Render,
+    SharedString, StyleRefinement, Styled as _, Subscription, Task, Window,
     base::Root,
     component::{
         ActiveTheme as _, Disableable as _, IconName, WindowExt as _,
@@ -30,7 +32,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use std::slice;
+use std::{path::PathBuf, slice};
 
 /// What to do once the user gave up the changes in the editor.
 #[derive(Clone)]
@@ -43,14 +45,42 @@ enum Leave {
     Window,
 }
 
+#[derive(Clone)]
+enum Page {
+    Import(Entity<Importer>),
+    Settings(Entity<SettingsPage>),
+}
+
+impl Page {
+    fn id(&self) -> EntityId {
+        self.view().entity_id()
+    }
+
+    fn view(&self) -> AnyView {
+        match self {
+            Self::Import(page) => page.clone().into(),
+            Self::Settings(page) => page.clone().into(),
+        }
+    }
+
+    fn enter(&self, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Import(page) => page.update(cx, |page, cx| page.enter(window, cx)),
+            Self::Settings(page) => page.update(cx, |page, cx| page.enter(window, cx)),
+        }
+    }
+}
+
 pub struct Shell {
     preferences: Entity<Preferences>,
     store: Entity<Store>,
     list: Entity<TunnelList>,
     details: Entity<Details>,
     editor: Option<(Entity<Editor>, Subscription)>,
-    /// The settings page, which covers everything else.
-    settings: Option<Entity<SettingsPage>>,
+    /// They cover everything else, the last one on top.
+    pages: Vec<(Page, Subscription)>,
+    /// What had the focus in the editor before a page covered it.
+    editing: Option<FocusHandle>,
     /// A config on its way to the editor. Selecting something else gives up on it.
     opening: Option<Task<()>>,
     /// In a small window: whether the content is shown and not the list.
@@ -100,7 +130,8 @@ impl Shell {
             list,
             details,
             editor: None,
-            settings: None,
+            pages: Vec::new(),
+            editing: None,
             opening: None,
             content_open: false,
             focus: cx.focus_handle(),
@@ -126,7 +157,10 @@ impl Shell {
             }),
             cx.observe_window_appearance(window, |this, window, cx| this.update_theme(window, cx)),
             cx.observe_window_bounds(window, |_, window, cx| theme::fit(window, cx)),
-            cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx)),
+            cx.on_focus_lost(window, |this, window, cx| {
+                this.restore_focus(window, cx);
+                this.leave_confirm(window, cx);
+            }),
         ];
         self.details.update(cx, |details, cx| details.attach(window, cx));
         self.update_theme(window, cx);
@@ -139,7 +173,7 @@ impl Shell {
 
     fn on_notice(&mut self, _: &Entity<Store>, notice: &Notice, window: &mut Window, cx: &mut Context<Self>) {
         let details_visible =
-            self.settings.is_none() && self.editor.is_none() && (self.content_open || !is_narrow(window));
+            self.pages.is_empty() && self.editor.is_none() && (self.content_open || !is_narrow(window));
         let shown_there =
             matches!(&notice.about[..], [name] if details_visible && self.details.read(cx).shows_only(name));
         if !shown_there {
@@ -231,8 +265,8 @@ impl Shell {
     fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if has_dialog(window, cx) {
             // It gives the focus back when it closes, and if that is too late, this runs again.
-        } else if let Some(settings) = &self.settings {
-            settings.update(cx, |settings, cx| settings.enter(window, cx));
+        } else if let Some((page, _)) = self.pages.last() {
+            page.enter(window, cx);
         } else if self.editor.is_some() {
             self.focus_content(window, cx);
         } else if self.store.read(cx).tunnels().is_empty() {
@@ -244,21 +278,38 @@ impl Shell {
         }
     }
 
+    /// See [`Importer::leave_confirm`].
+    fn leave_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((Page::Import(importer), _)) = self.pages.last() {
+            importer.update(cx, |importer, cx| importer.leave_confirm(window, cx));
+        }
+    }
+
     fn close_editor(&mut self, cx: &mut Context<Self>) {
         self.editor = None;
         cx.notify();
     }
 
+    /// Whether an answer is on its way that says if something was stored.
+    fn is_storing(&self, cx: &App) -> bool {
+        self.editor.as_ref().is_some_and(|(editor, _)| editor.read(cx).is_working())
+            || self.pages.iter().any(|(page, _)| match page {
+                Page::Import(importer) => importer.read(cx).is_storing(),
+                _ => false,
+            })
+    }
+
     /// Whether the editor, or the window with everything in it, can go away right now. If there is a
     /// reason against it, asks and continues later.
     fn may_leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let closing = matches!(leave, Leave::Window);
+        if closing && self.is_storing(cx) {
+            self.ask_to_close_early(window, cx);
+            return false;
+        }
         let Some((editor, _)) = &self.editor else { return true };
         if editor.read(cx).is_working() {
-            // Discarding is not possible any more, and the editor shows that it is busy. The window can
-            // still be closed, because the service may never answer.
-            if matches!(leave, Leave::Window) {
-                self.ask_to_close_early(window, cx);
-            }
+            // Discarding is not possible any more. The editor shows that it is busy.
             return false;
         }
         if !editor.read(cx).is_dirty(cx) {
@@ -308,7 +359,7 @@ impl Shell {
                 .cancel_text("Wait")
                 .on_ok(move |_, window, cx| {
                     let _ = this.update(cx, |this, cx| {
-                        if this.editor.as_ref().is_some_and(|(editor, _)| editor.read(cx).is_working()) {
+                        if this.is_storing(cx) {
                             window.remove_window();
                         } else {
                             // The answer came in the meantime, and it may leave changes behind.
@@ -340,7 +391,7 @@ impl Shell {
             self.list.update(cx, |list, cx| list.select(Selection::only(name), window, cx));
         }
         self.show_selected(cx);
-        if self.settings.is_none() {
+        if self.pages.is_empty() {
             self.restore_focus(window, cx);
         }
     }
@@ -454,12 +505,88 @@ impl Shell {
         });
     }
 
-    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = cx.new(|cx| SettingsPage::new(self.store.clone(), self.preferences.clone(), cx));
+    fn open_page<V: EventEmitter<PageEvent> + Render>(
+        &mut self,
+        view: &Entity<V>,
+        page: Page,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let subscription = cx.subscribe_in(view, window, Self::on_page);
         self.set_opening(None, cx);
-        self.settings = Some(settings);
+        if self.editor.is_some() && self.editing.is_none() {
+            self.editing = window.focused(cx);
+        }
+        self.pages.push((page, subscription));
         self.restore_focus(window, cx);
         cx.notify();
+    }
+
+    fn close_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pages.pop();
+        match self.editing.take_if(|_| self.pages.is_empty()) {
+            Some(focused) if self.editor.is_some() => focused.focus(window, cx),
+            _ => self.restore_focus(window, cx),
+        }
+        cx.notify();
+    }
+
+    fn on_page<V: EventEmitter<PageEvent> + Render>(
+        &mut self,
+        page: &Entity<V>,
+        event: &PageEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_on_top = self.pages.last().is_some_and(|(top, _)| top.id() == page.entity_id());
+        match event {
+            PageEvent::Focus if is_on_top => self.restore_focus(window, cx),
+            PageEvent::Focus => {}
+            PageEvent::Close => self.close_page(window, cx),
+            PageEvent::Imported { names, done } => {
+                // Whoever imports a tunnel wants to see it.
+                self.unhide(names, cx);
+                if !done {
+                    return;
+                }
+                self.close_page(window, cx);
+                if self.pages.is_empty() && self.editor.is_none() {
+                    self.list.update(cx, |list, cx| {
+                        let mut selection = Selection::default();
+                        selection.select_all(names);
+                        list.select(selection, window, cx);
+                    });
+                }
+                let shown: Vec<_> = names.iter().take(5).map(SharedString::as_str).collect();
+                let more = if names.len() > shown.len() { ", …" } else { "" };
+                let text = format!("{}{more}", shown.join(", "));
+                let title = match names.len() {
+                    1 => "Imported".to_owned(),
+                    count => format!("Imported {count} tunnels"),
+                };
+                let notice =
+                    Notice { title: title.into(), text: text.into(), about: Vec::new(), quiet: true };
+                self.notify(notice, window, cx);
+            }
+        }
+    }
+
+    /// Shows what is in the files, or lets the user choose some if there are none.
+    fn import(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((Page::Import(importer), _)) = self.pages.last() {
+            importer.update(cx, |importer, cx| match files.is_empty() {
+                true => importer.choose(cx),
+                false => importer.receive(files, cx),
+            });
+            return;
+        }
+        let importer = cx.new(|cx| Importer::new(files, self.store.clone(), window, cx));
+        self.open_page(&importer, Page::Import(importer.clone()), window, cx);
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = cx.new(|cx| SettingsPage::new(self.store.clone(), self.preferences.clone(), cx));
+        self.open_page(&settings, Page::Settings(settings.clone()), window, cx);
     }
 
     /// To be called for tunnels that the user just stored.
@@ -487,9 +614,11 @@ impl Shell {
     }
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.take().is_some() {
-            self.restore_focus(window, cx);
-            cx.notify();
+        if let Some((page, _)) = self.pages.last() {
+            match page.clone() {
+                Page::Import(importer) if importer.read(cx).is_storing() => {}
+                _ => self.close_page(window, cx),
+            }
             return;
         }
         if self.editor.is_some() {
@@ -512,45 +641,49 @@ impl Shell {
     /// Shown instead of everything else when there is nothing to list.
     fn placeholder(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let store = self.store.read(cx);
-        let page = match &store.status {
-            Status::Failed(failure) => {
-                let (title, text) = failure.explain_no_list();
-                let busy = store.is_listing();
-                let retry = Button::new("retry")
-                    .label(if busy { "Trying…" } else { "Retry" })
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |store, cx| store.refresh(cx));
-                        cx.notify();
-                    }));
-                message_page(IconName::CircleAlert, title, text, Some(retry.into_any_element()), cx)
-            }
-            Status::Ready if store.tunnels().is_empty() => {
-                let (title, text) = if store.all().is_empty() {
-                    ("No tunnels yet", "Create one, or put a WireGuard config into /etc/wireguard.")
-                } else {
-                    ("All tunnels are hidden", "You can show them again in the settings.")
-                };
-                let actions = h_flex()
-                    .flex_wrap()
-                    .justify_center()
-                    .gap_2()
-                    .child(
-                        Button::new("new-first")
-                            .primary()
-                            .label("New tunnel")
-                            .on_click(cx.listener(|this, _, window, cx| this.new_tunnel(window, cx))),
-                    )
-                    .child(
-                        Button::new("settings-first")
-                            .ghost()
-                            .label("Settings")
-                            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
-                    );
-                message_page(IconName::Network, title, text, Some(actions.into_any_element()), cx)
-            }
-            _ => return None,
-        };
+        let page =
+            match &store.status {
+                Status::Failed(failure) => {
+                    let (title, text) = failure.explain_no_list();
+                    let busy = store.is_listing();
+                    let retry = Button::new("retry")
+                        .label(if busy { "Trying…" } else { "Retry" })
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.update(cx, |store, cx| store.refresh(cx));
+                            cx.notify();
+                        }));
+                    message_page(IconName::CircleAlert, title, text, Some(retry.into_any_element()), cx)
+                }
+                Status::Ready if store.tunnels().is_empty() => {
+                    let (title, text) = if store.all().is_empty() {
+                        ("No tunnels yet", "Create one, or import WireGuard configs or a backup.")
+                    } else {
+                        ("All tunnels are hidden", "You can show them again in the settings.")
+                    };
+                    let actions =
+                        h_flex()
+                            .flex_wrap()
+                            .justify_center()
+                            .gap_2()
+                            .child(
+                                Button::new("new-first")
+                                    .primary()
+                                    .label("New tunnel")
+                                    .on_click(cx.listener(|this, _, window, cx| this.new_tunnel(window, cx))),
+                            )
+                            .child(Button::new("import-first").label("Import…").on_click(
+                                cx.listener(|this, _, window, cx| this.import(Vec::new(), window, cx)),
+                            ))
+                            .child(
+                                Button::new("settings-first").ghost().label("Settings").on_click(
+                                    cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                                ),
+                            );
+                    message_page(IconName::Network, title, text, Some(actions.into_any_element()), cx)
+                }
+                _ => return None,
+            };
         Some(page.into_any_element())
     }
 }
@@ -598,10 +731,15 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Back, window, cx| this.back(window, cx)))
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
-            .on_action(cx.listener(|_, _: &ShowShortcuts, window, cx| show_shortcuts(window, cx)));
+            .on_action(cx.listener(|_, _: &ShowShortcuts, window, cx| show_shortcuts(window, cx)))
+            .on_action(cx.listener(|this, _: &ImportFiles, window, cx| this.import(Vec::new(), window, cx)))
+            .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                this.import(files.paths().to_vec(), window, cx);
+            }));
         // What is below a page must not react to the keyboard.
-        if let Some(settings) = &self.settings {
-            return shell.child(settings.clone().cached(full));
+        if let Some((page, _)) = self.pages.last() {
+            return shell.child(page.view().cached(full));
         }
         shell
             .on_action(cx.listener(|this, _: &NewTunnel, window, cx| this.new_tunnel(window, cx)))

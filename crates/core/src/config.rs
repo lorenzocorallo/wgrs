@@ -224,8 +224,9 @@ const ANDROID_KEYS: [&str; 2] = ["IncludedApplications", "ExcludedApplications"]
 /// ends the text with exactly one newline.
 pub fn normalize(text: &str) -> Zeroizing<String> {
     let text = text.trim_start_matches('\u{feff}').trim_end_matches(['\n', '\r', ' ', '\t']);
-    // Reserved up front, because growing would leave an unwiped copy of the keys behind.
-    let mut out = Zeroizing::new(String::with_capacity(text.len() + 64));
+    // Reserved up front, because growing would leave an unwiped copy of the keys behind. The longest
+    // possible result adds a `# ` to lines of at least 20 bytes, and one newline.
+    let mut out = Zeroizing::new(String::with_capacity(text.len() + text.len() / 8 + 1));
     for line in text.split('\n') {
         let line = line.trim_end_matches('\r');
         let key = line.split(['=', '#']).next().unwrap_or_default().trim_matches([' ', '\t']);
@@ -658,13 +659,22 @@ impl Parser<'_> {
             }
         }
 
-        // `save_config` in wg-quick expands `&` in the saved text on bash 5.2 and later, which replaces
-        // the command with garbage.
+        // `save_config` in wg-quick puts the file through a bash pattern substitution. Since bash 5.2 that
+        // replaces `&` with other text and `\\` with `\`, so root would run a command nobody approved.
         if let Some(line) = self.save_config.take()
             && self.config.interface.save_config
-            && self.config.interface.hooks.iter().any(|hook| hook.command.contains('&'))
+            && self
+                .config
+                .interface
+                .hooks
+                .iter()
+                .any(|hook| hook.command.contains('&') || hook.command.contains(r"\\"))
         {
-            self.error(line.number, line.span, "wg-quick would damage the commands that contain `&`");
+            self.error(
+                line.number,
+                line.span,
+                "with this, wg-quick would change the commands that contain `&` or `\\\\`",
+            );
         }
 
         let own_key = self.config.interface.private_key.as_ref().map(SecretKey::public_key);

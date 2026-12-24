@@ -99,8 +99,11 @@ fn rejects_values_that_the_tools_would_misread() {
     for octal in ["MTU = 01420", "Address = 10.0.0.1/024", "Table = 010"] {
         assert_eq!(with(octal), 1, "{octal}");
     }
-    assert_eq!(with("PostUp = a && b\nSaveConfig = true"), 1);
-    assert_eq!(with("PostUp = a; b\nSaveConfig = true"), 0);
+    // Saving would change these commands.
+    for (hook, errors) in [("a && b", 1), (r"a \\ b", 1), (r"a \\\; b", 1), (r"a \; b", 0)] {
+        assert_eq!(with(&format!("PostUp = {hook}\nSaveConfig = true")), errors, "{hook}");
+        assert_eq!(with(&format!("PostUp = {hook}")), 0, "{hook}");
+    }
 }
 
 #[test]

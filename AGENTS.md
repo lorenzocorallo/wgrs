@@ -28,4 +28,6 @@ testbed/testbed help               # disposable Arch machine: systemd, polkit, W
   a purpose. Comments explain why, not what.
 - User-facing text is short and says what to do.
 - `unsafe` is denied in the workspace.
-- Commits are signed, small and complete, with an imperative subject. License: GPL-3.0-only.
+- Commits are signed, small and complete, and follow [Conventional Commits](https://www.conventionalcommits.org)
+  with an imperative, lowercase description: `feat(daemon): add tunnel import`. Scopes are the crate names,
+  `packaging` and `testbed`. License: GPL-3.0-only.

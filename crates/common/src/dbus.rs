@@ -168,9 +168,10 @@ pub trait Manager {
     ///
     /// If reconnecting fails the result is [`Error::Failed`] and the new config stays stored.
     ///
-    /// With `SaveConfig = true`, `wg-quick` replaces the file on disconnect and would undo the
-    /// change. So a reconnect stops such a tunnel before the file is written, and saving it while
-    /// it is active without `reconnect` is refused with [`Error::Failed`].
+    /// On disconnect `wg-quick` reads the file again, and if that says `SaveConfig = true` it
+    /// replaces it with the live state, which would undo the change. So a reconnect checks the etag,
+    /// stops the tunnel and only then writes the file. Without `reconnect`, storing a config with
+    /// `SaveConfig = true` for an active tunnel is refused with [`Error::Failed`].
     #[zbus(allow_interactive_auth)]
     async fn save_tunnel(&self, request: &SaveRequest) -> Result<String, Error>;
 

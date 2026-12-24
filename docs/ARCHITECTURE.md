@@ -85,7 +85,8 @@ Rules for the daemon:
 ## Connecting and disconnecting
 
 State is derived, never stored: a tunnel is active when a WireGuard interface with its name is up, no
-matter who created it. An interface that exists but is down belongs to an attempt in progress. Tunnels started with `wg-quick up` in a terminal are shown and can be
+matter who created it. An interface that exists but is down belongs to an attempt in progress, or somebody set
+it down by hand. Connecting then starts from scratch: stop first, then start. Tunnels started with `wg-quick up` in a terminal are shown and can be
 disconnected.
 
 `wg-quick@.service` waits forever for a DNS name that does not resolve. The daemon gives up after a

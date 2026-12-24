@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>wgrs</vendor>
+  <vendor_url>https://github.com/lorenzocorallo/wgrs</vendor_url>
+  <icon_name>io.github.lorenzocorallo.wgrs</icon_name>
+
+  <!-- Used in the background, where nobody expects a password prompt. -->
+  <action id="io.github.lorenzocorallo.wgrs.status">
+    <description>See WireGuard tunnels</description>
+    <message>Authentication is required to see the WireGuard tunnels of this computer</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+
+  <action id="io.github.lorenzocorallo.wgrs.control">
+    <description>Connect and disconnect WireGuard tunnels</description>
+    <message>Authentication is required to connect or disconnect a WireGuard tunnel</message>
+    <defaults>
+      <allow_any>auth_admin_keep</allow_any>
+      <allow_inactive>auth_admin_keep</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+
+  <!-- The rules file next to this one allows it to administrators without a password. -->
+  <action id="io.github.lorenzocorallo.wgrs.manage">
+    <description>Read and change WireGuard tunnels</description>
+    <message>Authentication is required to read or change WireGuard tunnels, including their private keys</message>
+    <defaults>
+      <allow_any>auth_admin_keep</allow_any>
+      <allow_inactive>auth_admin_keep</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+  </action>
+
+  <!-- Never "keep": every approval is for the commands shown in this prompt and for no others.
+       The message has to stay on one line, because polkit only uses the last line of a longer one. -->
+  <action id="io.github.lorenzocorallo.wgrs.hooks">
+    <description>Store commands that WireGuard tunnels run as root</description>
+    <!-- hyprpolkitagent shows only what is quoted after the first "to run " of a message, if anything is.
+         It must be this one, or a command could choose what is shown. -->
+    <message>Authentication is required to run $(commands)</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

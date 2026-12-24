@@ -1,0 +1,52 @@
+[Unit]
+Description=wgrs WireGuard service
+Documentation=https://github.com/lorenzocorallo/wgrs
+# It is started on demand and leaves after a minute. No number of starts is suspicious, and a
+# limit would let one user lock out the others.
+StartLimitIntervalSec=0
+
+[Service]
+Type=dbus
+BusName=io.github.lorenzocorallo.Wgrs1
+ExecStart=/usr/lib/wgrs/wgrsd
+# The daemon announces that it is about to exit; see main.rs.
+NotifyAccess=main
+
+# The only place it writes to. systemd creates it if it is missing.
+ConfigurationDirectory=wireguard
+ConfigurationDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+UMask=0077
+
+# Traffic counters need CAP_NET_ADMIN in the host's network namespace, over netlink. Everything
+# else, such as starting units, goes over the system bus, which is a unix socket.
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+IPAddressDeny=any
+
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+# It handles private keys: no core dumps and no swap.
+LimitCORE=0
+MemoryMax=512M
+MemorySwapMax=0

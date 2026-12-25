@@ -100,5 +100,7 @@ sudo packaging/install.sh
 
 ## License
 
-[GPL-3.0-only](LICENSE). WireGuard is a registered trademark of Jason A. Donenfeld. wgrs is not affiliated with the
-WireGuard project.
+[GPL-3.0-only](LICENSE). The bundled fonts are made from Geist and Commit Mono and are under the
+[SIL Open Font License](assets/fonts/OFL.txt).
+
+WireGuard is a registered trademark of Jason A. Donenfeld. wgrs is not affiliated with the WireGuard project.

@@ -61,6 +61,11 @@ at that moment must not confirm anything.
 (`wgrs_common::links`). Traffic counters are only read while a window is visible, a tunnel is active,
 and somebody is looking at it.
 
+**The window brings its own fonts and colours.** It looks the same on every desktop, and no font of the
+system decides whether two commands can be told apart. Green means connected and nothing else, and orange is
+the next step. Motion explains or confirms and then ends, so that a window at rest draws nothing. It follows
+a desktop that wants less of it.
+
 ## Privilege boundary
 
 `wgrsd` treats every caller as hostile. The GUI validates too, but only to give early feedback.

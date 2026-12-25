@@ -368,7 +368,8 @@ impl TunnelList {
         let connected = store.tunnels().iter().filter(|tunnel| tunnel.info.active).count();
         let any_on = !store.switched_on().is_empty();
         let text = match (connected, store.hidden_connected()) {
-            (0, hidden @ 1..) => div().child(format!("{hidden} hidden connected")),
+            (0, 1) => div().child("1 hidden tunnel connected"),
+            (0, hidden @ 2..) => div().child(format!("{hidden} hidden tunnels connected")),
             (0, 0) if total == 0 => div(),
             (0, 0) if any_on => div().child("Connecting…"),
             (0, 0) => div().child("None connected"),

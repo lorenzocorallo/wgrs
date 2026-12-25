@@ -863,7 +863,10 @@ impl Shell {
     }
 
     fn close_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pages.pop();
+        if let Some((Page::Setup(_), _)) = self.pages.pop() {
+            // The list chose its first tunnel when an import in the setup had just begun.
+            self.list.update(cx, |list, cx| list.select(Selection::default(), window, cx));
+        }
         self.entering = None;
         self.restore_focus(window, cx);
         cx.notify();

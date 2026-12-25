@@ -157,7 +157,7 @@ pub enum Error {
     gen_blocking = false
 )]
 pub trait Manager {
-    /// All tunnels in `/etc/wireguard`, sorted by name. Needs [`actions::STATUS`].
+    /// All tunnels in `/etc/wireguard`, sorted by name without regard to case. Needs [`actions::STATUS`].
     async fn list_tunnels(&self) -> Result<Vec<TunnelInfo>, Error>;
 
     /// Counters of all active tunnels. Needs [`actions::STATUS`].

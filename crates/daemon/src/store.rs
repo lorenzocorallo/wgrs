@@ -54,7 +54,7 @@ fn file_name(name: &TunnelName) -> String {
     format!("{name}.conf")
 }
 
-/// Every tunnel, sorted, whatever its file looks like inside.
+/// Every tunnel, sorted without regard to case, whatever its file looks like inside.
 pub fn names() -> Result<Vec<TunnelName>, Errno> {
     let mut names = Vec::new();
     for entry in Dir::read_from(directory()?)? {
@@ -62,7 +62,7 @@ pub fn names() -> Result<Vec<TunnelName>, Errno> {
         let stem = entry.file_name().to_str().ok().and_then(|name| name.strip_suffix(".conf"));
         names.extend(stem.and_then(|stem| TunnelName::new(stem).ok()));
     }
-    names.sort_unstable();
+    names.sort_by_cached_key(|name: &TunnelName| (name.as_str().to_ascii_lowercase(), name.clone()));
     Ok(names)
 }
 

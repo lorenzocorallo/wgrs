@@ -196,7 +196,7 @@ impl Manager {
         pause(15).await;
         self.authorize(&[])?;
         let mut tunnels: Vec<_> = self.tunnels.lock().unwrap().iter().map(Tunnel::info).collect();
-        tunnels.sort_by(|a, b| a.name.cmp(&b.name));
+        tunnels.sort_by_cached_key(|tunnel| (tunnel.name.to_ascii_lowercase(), tunnel.name.clone()));
         Ok(tunnels)
     }
 

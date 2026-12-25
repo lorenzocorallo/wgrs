@@ -568,7 +568,13 @@ impl Shell {
     fn ask_to_discard(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let answered = self.answered(cx);
-        let is_new = self.editor.as_ref().is_some_and(|(editor, _)| editor.read(cx).is_new());
+        let Some((editor, _)) = &self.editor else { return };
+        let is_new = editor.read(cx).is_new();
+        // What was clicked may have taken the focus, for example the list. A space would then connect a tunnel.
+        if let Some(text) = editor.read(cx).typing_elsewhere(window, cx) {
+            self.editing = Some(text);
+            self.refocus = true;
+        }
         let (title, text) = match is_new {
             true => ("Discard this tunnel?", "It is not saved yet. Its config and keys will be lost."),
             false => ("Discard your changes?", "What you changed in this config will be lost."),

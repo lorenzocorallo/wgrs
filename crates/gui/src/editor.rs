@@ -13,9 +13,9 @@ use crate::{
     widgets::{Copy, Tone, banner, is_narrow, literal, margin, mono, revive},
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, Focusable as _, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
     base::input::{Position, Rope, RopeExt as _},
     component::{
         ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
@@ -273,6 +273,13 @@ impl Editor {
     pub fn moved(&self, window: &mut Window, cx: &mut Context<Self>) {
         revive(&self.name, window, cx);
         self.text.update(cx, |text, cx| text.focus(window, cx));
+    }
+
+    /// Where to go on typing if the focus is somewhere else.
+    pub fn typing_elsewhere(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+        let text = self.text.focus_handle(cx);
+        let is_here = text.is_focused(window) || self.name.focus_handle(cx).is_focused(window);
+        (!is_here).then_some(text)
     }
 
     pub fn is_dirty(&self, cx: &App) -> bool {

@@ -7,6 +7,7 @@ use crate::{
     details::{Details, DetailsEvent},
     editor::{Editor, EditorEvent, Stored},
     export::Exporter,
+    format,
     import::Importer,
     list::{ListEvent, TunnelList},
     page::PageEvent,
@@ -679,12 +680,8 @@ impl Shell {
             [name] => format!("Delete {name}?"),
             _ => format!("Delete {} tunnels?", names.len()),
         };
-        let mut text = match names.len() {
-            1 => "Its config and private key are deleted from this computer.".to_owned(),
-            2..=6 => format!(
-                "{}. Their configs and private keys are deleted from this computer.",
-                names.join(", ")
-            ),
+        let mut text = match &names[..] {
+            [_] => "Its config and private key are deleted from this computer.".to_owned(),
             _ => "Their configs and private keys are deleted from this computer.".to_owned(),
         };
         match connected {
@@ -692,6 +689,10 @@ impl Shell {
             1 if names.len() == 1 => text += " It is connected and will be disconnected.",
             1 => text += " One of them is connected and will be disconnected.",
             count => text += &format!(" {count} of them are connected and will be disconnected."),
+        }
+        if names.len() > 1 {
+            // At the end, because a small window cuts off what does not fit.
+            text += &format!("\n{}", format::names(&names));
         }
         let store = self.store.clone();
         let answered = self.answered(cx);

@@ -1,5 +1,6 @@
 //! Numbers and messages as people read them.
 
+use gpui_kit::SharedString;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn bytes(count: u64) -> String {
@@ -36,6 +37,16 @@ pub fn age(unix_seconds: u64) -> String {
         60..3600 => format!("{} min ago", seconds / 60),
         3600..86400 => format!("{} h ago", seconds / 3600),
         _ => format!("{} d ago", seconds / 86400),
+    }
+}
+
+/// Names one after the other, but no more than somebody reads.
+pub fn names(names: &[SharedString]) -> String {
+    let shown = &names[..names.len().min(12)];
+    let text = shown.join(", ");
+    match names.len() - shown.len() {
+        0 => text,
+        more => format!("{text} and {more} more"),
     }
 }
 

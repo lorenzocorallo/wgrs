@@ -121,6 +121,8 @@ pub struct Store {
     autostart: HashMap<SharedString, bool>,
     /// Why the last attempt to connect failed.
     failures: HashMap<SharedString, SharedString>,
+    /// The etag of the config that a connected tunnel uses, if this window has stored another one since.
+    in_use: HashMap<SharedString, String>,
     next_id: u64,
     listing: bool,
     /// Something changed while listing, so that answer may already be old.
@@ -148,6 +150,7 @@ impl Store {
             pending: HashMap::new(),
             autostart: HashMap::new(),
             failures: HashMap::new(),
+            in_use: HashMap::new(),
             next_id: 0,
             listing: false,
             stale: false,
@@ -211,6 +214,27 @@ impl Store {
 
     pub fn failure(&self, name: &str) -> Option<&SharedString> {
         self.failures.get(name)
+    }
+
+    /// To be called after storing another config for a tunnel. If it is connected, it goes on using the one
+    /// with this `etag`.
+    pub fn stored_for_later(&mut self, name: &SharedString, etag: String, cx: &mut Context<Self>) {
+        if self.owner(name).is_some_and(|tunnel| tunnel.info.active) {
+            self.in_use.entry(name.clone()).or_insert(etag);
+            cx.notify();
+        }
+    }
+
+    /// To be called after a tunnel was connected again with the config that is stored now.
+    pub fn reconnected(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.in_use.remove(name);
+        cx.notify();
+    }
+
+    /// Whether a connected tunnel uses another config than the one that is stored.
+    pub fn needs_reconnect(&self, tunnel: &Tunnel) -> bool {
+        self.phase(tunnel) == Phase::Connected
+            && self.in_use.get(&tunnel.name).is_some_and(|etag| *etag != tunnel.info.etag)
     }
 
     /// How many are connected although the list does not show them.
@@ -309,8 +333,10 @@ impl Store {
         self.all = tunnels;
         self.update_shown(cx);
         self.status = Status::Ready;
-        let Self { failures, all, .. } = self;
-        failures.retain(|name, _| all.iter().any(|tunnel| tunnel.name == *name && !tunnel.info.active));
+        let Self { failures, in_use, all, .. } = self;
+        let is = |name: &str, active| all.iter().any(|t| t.name == name && t.info.active == active);
+        failures.retain(|name, _| is(name, false));
+        in_use.retain(|name, _| is(name, true));
         cx.notify();
     }
 
@@ -332,8 +358,19 @@ impl Store {
         let request: Vec<String> = names.iter().map(|name| name.to_string()).collect();
         let call = self.backend.call(cx, async move |manager| manager.set_active(&request, active).await);
         let doing = if active { "connect" } else { "disconnect" };
-        self.finish(id, doing, names, call, cx, move |this, name| {
-            this.edit(name, |info| info.active = active);
+        self.finish(id, doing, names, call, cx, move |this, name, _| this.switched(name, active));
+    }
+
+    /// Disconnects and connects again, unless the user wants something else in between.
+    pub fn reconnect(&mut self, name: SharedString, cx: &mut Context<Self>) {
+        let names = vec![name];
+        let Some(id) = self.begin(&names, Phase::Disconnecting, cx) else { return };
+        let request: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+        let call = self.backend.call(cx, async move |manager| manager.set_active(&request, false).await);
+        self.finish(id, "disconnect", names, call, cx, |this, name, cx| {
+            this.switched(name, false);
+            this.update_shown(cx);
+            this.set_active([name.clone()], true, cx);
         });
     }
 
@@ -342,7 +379,7 @@ impl Store {
         let Some(id) = self.begin(&names, Phase::Deleting, cx) else { return };
         let request: Vec<String> = names.iter().map(|name| name.to_string()).collect();
         let call = self.backend.call(cx, async move |manager| manager.delete_tunnels(&request).await);
-        self.finish(id, "delete", names, call, cx, |this, name| {
+        self.finish(id, "delete", names, call, cx, |this, name, _| {
             this.all.retain(|tunnel| tunnel.name != *name);
         });
     }
@@ -369,7 +406,7 @@ impl Store {
         names: Vec<SharedString>,
         call: Task<Result<Vec<Outcome>, Failure>>,
         cx: &mut Context<Self>,
-        apply: impl Fn(&mut Self, &SharedString) + 'static,
+        apply: impl Fn(&mut Self, &SharedString, &mut Context<Self>) + 'static,
     ) {
         cx.spawn(async move |this, cx| {
             let result = call.await;
@@ -396,7 +433,7 @@ impl Store {
                                     }
                                     failed.push((name.clone(), error));
                                 }
-                                _ => apply(this, name),
+                                _ => apply(this, name, cx),
                             }
                         }
                         this.update_shown(cx);
@@ -447,6 +484,12 @@ impl Store {
             })
         })
         .detach();
+    }
+
+    /// Needs [`Self::update_shown`] afterwards.
+    fn switched(&mut self, name: &str, active: bool) {
+        self.edit(name, |info| info.active = active);
+        self.in_use.remove(name);
     }
 
     /// Needs [`Self::update_shown`] afterwards.

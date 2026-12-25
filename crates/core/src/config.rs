@@ -56,14 +56,14 @@ pub struct Diagnostic {
     pub message: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
     pub interface: Interface,
     /// Peers with a usable public key, in file order.
     pub peers: Vec<Peer>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Interface {
     /// Can be missing in a valid config: a hook may set the key instead.
     pub private_key: Option<SecretKey>,
@@ -80,7 +80,7 @@ pub struct Interface {
     pub hooks: Vec<Hook>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Peer {
     pub public_key: PublicKey,
     pub preshared_key: Option<SecretKey>,

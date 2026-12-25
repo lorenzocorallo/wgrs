@@ -55,12 +55,14 @@ struct Shown {
     phase: Phase,
     autostart: bool,
     failure: Option<SharedString>,
+    needs_reconnect: bool,
 }
 
 impl PartialEq for Shown {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.tunnel, &other.tunnel)
-            && (self.phase, self.autostart, &self.failure) == (other.phase, other.autostart, &other.failure)
+            && (self.phase, self.autostart, &self.failure, self.needs_reconnect)
+                == (other.phase, other.autostart, &other.failure, other.needs_reconnect)
     }
 }
 
@@ -147,6 +149,7 @@ impl Details {
                 phase: store.phase(tunnel),
                 autostart: store.autostart(tunnel),
                 failure: store.failure(&tunnel.name).cloned(),
+                needs_reconnect: store.needs_reconnect(tunnel),
             })
             .collect();
         if shown == self.shown {
@@ -347,6 +350,14 @@ impl Details {
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(DetailsEvent::Edit)));
             banner(Tone::Warning, format::sentence(&info.problem), Some(edit.into_any_element()), cx)
         });
+        let changes = only.needs_reconnect.then(|| {
+            let (store, name) = (self.store.clone(), only.tunnel.name.clone());
+            let reconnect =
+                Button::new("reconnect").outline().small().label("Reconnect").on_click(move |_, _, cx| {
+                    store.update(cx, |store, cx| store.reconnect(name.clone(), cx))
+                });
+            banner(Tone::Neutral, "Reconnect to apply the changes.", Some(reconnect.into_any_element()), cx)
+        });
         let failure = only.failure.clone().map(|failure| {
             let text = v_flex()
                 .child(div().font_medium().child("Could not connect"))
@@ -356,7 +367,7 @@ impl Details {
         let traffic = self.traffic_failure.as_ref().map(|failure| {
             banner(Tone::Error, format!("Cannot read the counters. {}", failure.message()), None, cx)
         });
-        [problem, failure, traffic].into_iter().flatten().collect()
+        [problem, changes, failure, traffic].into_iter().flatten().collect()
     }
 
     fn traffic(&self, cx: &App) -> Div {

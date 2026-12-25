@@ -385,21 +385,24 @@ impl Editor {
         }
         self.message = None;
         let text = self.text.read(cx).text().clone();
+        let original = self.original.1.clone();
         let name = self.name.read(cx).value();
         let (replaces, etag) = match &self.stored {
             Some(stored) => (stored.name.to_string(), stored.etag.clone()),
             None => Default::default(),
         };
+        let in_use = etag.clone();
         let backend = self.store.update(cx, |store, _| {
             store.renaming = Some((replaces.clone().into(), name.clone()));
             store.backend.clone()
         });
         let task = cx.spawn_in(window, async move |this, cx| {
             // The last check may be older than the last keystroke.
-            let (checked, mut config) = cx
+            let (checked, mut config, has_effect) = cx
                 .background_spawn(async move {
                     let text = Zeroizing::new(text.to_string());
-                    (check(&text), config::normalize(&text))
+                    let has_effect = wgrs_core::parse(&text).config != wgrs_core::parse(&original).config;
+                    (check(&text), config::normalize(&text), has_effect)
                 })
                 .await;
             if checked.errors > 0 {
@@ -424,9 +427,16 @@ impl Editor {
                 this.stop_working(cx);
                 match result {
                     Ok(Saved::Yes { failure, tunnels }) => {
-                        this.store.update(cx, |store, cx| match tunnels {
-                            Some(tunnels) => store.replace(tunnels, cx),
-                            None => store.refresh(cx),
+                        this.store.update(cx, |store, cx| {
+                            match tunnels {
+                                Some(tunnels) => store.replace(tunnels, cx),
+                                None => store.refresh(cx),
+                            }
+                            if reconnect && failure.is_none() {
+                                store.reconnected(&name, cx);
+                            } else if has_effect {
+                                store.stored_for_later(&name, in_use, cx);
+                            }
                         });
                         cx.emit(EditorEvent::Saved { name, failure });
                     }

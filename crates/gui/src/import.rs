@@ -476,7 +476,8 @@ impl Importer {
         let names: Vec<SharedString> = chosen.iter().map(|&row| self.names[row].to_string().into()).collect();
         let store = self.store.read(cx);
         // Names that exist are only in there because the user wants to replace them.
-        let overwrite = names.iter().any(|name| store.owner(name).is_some());
+        let replaced: Vec<_> = names.iter().filter_map(|name| store.owner(name)).cloned().collect();
+        let overwrite = !replaced.is_empty();
         let mut request: Vec<_> = chosen
             .iter()
             .zip(&names)
@@ -513,9 +514,14 @@ impl Importer {
                             this.rows[row].failure =
                                 (!error.is_empty()).then(|| format::sentence(&error).into());
                         }
-                        this.store.update(cx, |store, cx| match tunnels {
-                            Some(tunnels) => store.replace(tunnels, cx),
-                            None => store.refresh(cx),
+                        this.store.update(cx, |store, cx| {
+                            match tunnels {
+                                Some(tunnels) => store.replace(tunnels, cx),
+                                None => store.refresh(cx),
+                            }
+                            for tunnel in replaced {
+                                store.stored_for_later(&tunnel.name, tunnel.info.etag.clone(), cx);
+                            }
                         });
                         this.finish(&chosen, names, seen, cx);
                     }

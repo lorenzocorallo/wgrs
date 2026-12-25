@@ -212,14 +212,12 @@ impl Setup {
             Status::Failed(failure) => {
                 let (title, text) = failure.explain_no_list();
                 let busy = store.is_listing();
-                let retry = Button::new("retry")
-                    .small()
-                    .label(if busy { "Trying…" } else { "Retry" })
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                let retry = Button::new("retry").small().label("Retry").disabled(busy).on_click(cx.listener(
+                    |this, _, _, cx| {
                         this.store.update(cx, |store, cx| store.refresh(cx));
                         cx.notify();
-                    }));
+                    },
+                ));
                 let text = v_flex()
                     .child(div().font_medium().child(title))
                     .child(div().text_color(cx.theme().sidebar_foreground).child(text));

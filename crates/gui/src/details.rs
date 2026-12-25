@@ -221,6 +221,11 @@ impl Details {
     fn update(&mut self, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
         let names: HashSet<_> = self.names.iter().collect();
+        // What was counted belongs to one connection. The numbers go only after the panel around them.
+        self.traffic.retain(|name, _| match store.get(name).map(|tunnel| store.phase(tunnel)) {
+            Some(Phase::Disconnected) => self.names.iter().any(|shown| shown == name),
+            phase => phase.is_some_and(|phase| phase != Phase::Connecting),
+        });
         let tunnels = store.tunnels().iter().filter(|tunnel| names.contains(&tunnel.name));
         let shown: Vec<_> = tunnels
             .map(|tunnel| Shown {
@@ -243,10 +248,6 @@ impl Details {
             if before.phase == Phase::Disconnected {
                 self.traffic.remove(now.tunnel.name.as_str());
             }
-        }
-        // What was counted before belongs to another connection.
-        for tunnel in shown.iter().filter(|shown| shown.phase == Phase::Connecting) {
-            self.traffic.remove(tunnel.tunnel.name.as_str());
         }
         self.shown = shown;
         if let [only] = &self.shown[..] {

@@ -10,6 +10,7 @@ use crate::{
     format, frame,
     import::{Importer, count},
     list::{ListEvent, TunnelList},
+    motion,
     page::PageEvent,
     preferences::Preferences,
     selection::Selection,
@@ -17,7 +18,7 @@ use crate::{
     setup::Setup,
     state::{Notice, Status, Store},
     theme,
-    widgets::{LIST_WIDTH, is_narrow, message_page, revive},
+    widgets::{LIST_WIDTH, is_narrow, message_page, revive, tunnel_mark},
 };
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Context, Div, DragMoveEvent, Entity, EntityId, EventEmitter,
@@ -26,8 +27,9 @@ use gpui_kit::{
     Subscription, Task, Window,
     base::Root,
     component::{
-        ActiveTheme as _, Disableable as _, IconName, StyledExt as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Icon, IconName, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariant, ButtonVariants as _},
+        dialog::DialogEntrance,
         h_flex,
         kbd::Kbd,
         notification::Notification,
@@ -113,6 +115,8 @@ pub struct Shell {
     editor: Option<(Entity<Editor>, Subscription)>,
     /// They cover everything else, the last one on top.
     pages: Vec<(Page, Subscription)>,
+    /// The page or editor that was opened last. It comes in with a short movement, but nothing does on the way back.
+    entering: Option<EntityId>,
     /// What had the focus when a dialog or a page covered the editor.
     editing: Option<FocusHandle>,
     /// File dialogs that are open. They can outlive the page they were opened from.
@@ -193,6 +197,7 @@ impl Shell {
             details,
             editor: None,
             pages: Vec::new(),
+            entering: None,
             editing: None,
             dialogs: 0,
             opening: None,
@@ -212,6 +217,7 @@ impl Shell {
         this.start_setup(window, cx);
         // On top of the setup, which goes on afterwards.
         this.accept(request, window, cx);
+        this.entering = None;
         this
     }
 
@@ -252,6 +258,7 @@ impl Shell {
     /// opened again.
     pub fn moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.attach(window, cx);
+        self.entering = None;
         self.list.update(cx, |list, cx| list.moved(window, cx));
         if let Some((editor, _)) = &self.editor {
             editor.update(cx, |editor, cx| editor.moved(window, cx));
@@ -554,6 +561,7 @@ impl Shell {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, leave, answered) = (this.clone(), leave.clone(), answered.clone());
             alert
+                .entrance(DialogEntrance::FadeSlide)
                 .title("Discard your changes?")
                 .description("Everything that is not saved will be lost.")
                 .confirm()
@@ -574,6 +582,7 @@ impl Shell {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, answered) = (this.clone(), answered.clone());
             alert
+                .entrance(DialogEntrance::FadeSlide)
                 .title("Close while saving?")
                 .description(
                     "The service is still working on it. If you close the window now, you will not see \
@@ -719,6 +728,7 @@ impl Shell {
             let names = names.clone();
             let answered = answered.clone();
             alert
+                .entrance(DialogEntrance::FadeSlide)
                 .title(title.clone())
                 .description(text.clone())
                 .confirm()
@@ -746,6 +756,7 @@ impl Shell {
                     .child(h_flex().gap_1().children(keys))
             });
             dialog
+                .entrance(DialogEntrance::FadeSlide)
                 .title("Keyboard shortcuts")
                 .w(px(360.))
                 .on_close(move |_, window, cx| answered(window, cx))
@@ -763,6 +774,7 @@ impl Shell {
         let subscription = cx.subscribe_in(view, window, Self::on_page);
         self.set_opening(None, cx);
         self.remember_editing(window, cx);
+        self.entering = Some(page.id());
         self.pages.push((page, subscription));
         self.restore_focus(window, cx);
         cx.notify();
@@ -770,6 +782,7 @@ impl Shell {
 
     fn close_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pages.pop();
+        self.entering = None;
         self.restore_focus(window, cx);
         cx.notify();
     }
@@ -953,58 +966,68 @@ impl Shell {
         }
     }
 
+    fn appear(&self, id: EntityId, view: impl IntoElement) -> AnyElement {
+        if self.entering == Some(id) {
+            motion::arrive(("page", id), div().size_full().child(view)).into_any_element()
+        } else {
+            view.into_any_element()
+        }
+    }
+
     /// Shown instead of everything else when there is nothing to list.
     fn placeholder(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let store = self.store.read(cx);
-        let page =
-            match &store.status {
-                Status::Failed(failure) => {
-                    let (title, text) = failure.explain_no_list();
-                    let busy = store.is_listing();
-                    let retry = Button::new("retry")
-                        .label(if busy { "Trying…" } else { "Retry" })
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.store.update(cx, |store, cx| store.refresh(cx));
-                            cx.notify();
-                        }));
-                    message_page(IconName::CircleAlert, title, text, Some(retry.into_any_element()), cx)
-                }
-                Status::Ready if store.tunnels().is_empty() => {
-                    let (title, text) = if store.all().is_empty() {
-                        ("No tunnels yet", "Create one, or import WireGuard configs or a backup.".to_owned())
-                    } else {
-                        let connected = match store.hidden_connected() {
-                            0 => String::new(),
-                            1 => " 1 of them is connected.".into(),
-                            count => format!(" {count} of them are connected."),
-                        };
-                        let text = format!("You can show them again in the settings.{connected}");
-                        ("All tunnels are hidden", text)
+        let page = match &store.status {
+            Status::Failed(failure) => {
+                let (title, text) = failure.explain_no_list();
+                let busy = store.is_listing();
+                let retry = Button::new("retry")
+                    .label(if busy { "Trying…" } else { "Retry" })
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |store, cx| store.refresh(cx));
+                        cx.notify();
+                    }));
+                let mark = Icon::new(IconName::CircleAlert).size_8().text_color(cx.theme().muted_foreground);
+                message_page(mark, title, text, Some(retry.into_any_element()), cx)
+            }
+            Status::Ready if store.tunnels().is_empty() => {
+                let (title, text) = if store.all().is_empty() {
+                    ("No tunnels yet", "Create one, or import WireGuard configs or a backup.".to_owned())
+                } else {
+                    let connected = match store.hidden_connected() {
+                        0 => String::new(),
+                        1 => " 1 of them is connected.".into(),
+                        count => format!(" {count} of them are connected."),
                     };
-                    let actions =
-                        h_flex()
-                            .flex_wrap()
-                            .justify_center()
-                            .gap_2()
-                            .child(
-                                Button::new("new-first")
-                                    .primary()
-                                    .label("New tunnel")
-                                    .on_click(cx.listener(|this, _, window, cx| this.new_tunnel(window, cx))),
-                            )
-                            .child(Button::new("import-first").label("Import…").on_click(
-                                cx.listener(|this, _, window, cx| this.import(Vec::new(), window, cx)),
-                            ))
-                            .child(
-                                Button::new("settings-first").ghost().label("Settings").on_click(
-                                    cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                                ),
-                            );
-                    message_page(IconName::Network, title, text, Some(actions.into_any_element()), cx)
-                }
-                _ => return None,
-            };
+                    let text = format!("You can show them again in the settings.{connected}");
+                    ("All tunnels are hidden", text)
+                };
+                let actions = h_flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap_2()
+                    .child(
+                        Button::new("new-first")
+                            .primary()
+                            .label("New tunnel")
+                            .on_click(cx.listener(|this, _, window, cx| this.new_tunnel(window, cx))),
+                    )
+                    .child(
+                        Button::new("import-first")
+                            .label("Import…")
+                            .on_click(cx.listener(|this, _, window, cx| this.import(Vec::new(), window, cx))),
+                    )
+                    .child(
+                        Button::new("settings-first")
+                            .ghost()
+                            .label("Settings")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+                    );
+                message_page(tunnel_mark(cx), title, text, Some(actions.into_any_element()), cx)
+            }
+            _ => return None,
+        };
         Some(page.into_any_element())
     }
 }
@@ -1037,7 +1060,7 @@ impl Render for Shell {
         let narrow = is_narrow(window);
         let full = StyleRefinement::default().size_full();
         let content = match &self.editor {
-            Some((editor, _)) => editor.clone().cached(full.clone()).into_any_element(),
+            Some((editor, _)) => self.appear(editor.entity_id(), editor.clone().cached(full.clone())),
             None => self.details.clone().cached(full.clone()).into_any_element(),
         };
         let list = self.list.clone().cached(full.clone());
@@ -1072,7 +1095,7 @@ impl Render for Shell {
         // What is below a page must not react to the keyboard.
         if let Some((page, _)) = self.pages.last() {
             self.keep_reachable(cx);
-            return shell.child(page.view().cached(full)).child(drop_hint(window, cx));
+            return shell.child(self.appear(page.id(), page.view().cached(full))).child(drop_hint(window, cx));
         }
         shell
             .on_action(cx.listener(|this, _: &NewTunnel, window, cx| this.new_tunnel(window, cx)))

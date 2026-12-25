@@ -1,23 +1,32 @@
 //! Colours, fonts, icons and the few toolkit defaults that differ from ours.
 
-use crate::frame;
+use crate::{frame, motion};
 use gpui_kit::{
-    Anchor, App, AssetSource, SharedString, Window, WindowAppearance,
+    Anchor, App, AssetSource, Hsla, SharedString, Window, WindowAppearance,
     assets::{Assets, icon_assets},
     base::input::CursorBlink,
     component::{Theme, ThemeConfig, ThemeMode, ThemeSet},
     px,
 };
-use std::{borrow::Cow, process::Command, rc::Rc, thread};
+use std::{borrow::Cow, rc::Rc};
 use wgrs_common::settings;
 
 icon_assets!(MoreIcons, [Keyboard]);
+
+/// Drawn for wgrs.
+const OWN_ICONS: [(&str, &[u8]); 2] = [
+    ("wgrs/ring.svg", include_bytes!("icons/ring.svg")),
+    ("wgrs/tunnel.svg", include_bytes!("icons/tunnel.svg")),
+];
 
 /// The icons that the toolkit's components need, and the few others that we use.
 pub struct Icons;
 
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        if let Some((_, icon)) = OWN_ICONS.iter().find(|(name, _)| *name == path) {
+            return Ok(Some(Cow::Borrowed(icon)));
+        }
         match MoreIcons.load(path)? {
             Some(icon) => Ok(Some(icon)),
             None => Assets.load(path),
@@ -29,33 +38,23 @@ impl AssetSource for Icons {
     }
 }
 
-/// The user's fonts, from fontconfig, which the toolkit does not consult.
-pub struct Fonts {
-    text: Option<SharedString>,
-    mono: Option<SharedString>,
+/// They come with wgrs, so that it looks the same everywhere. For other scripts the toolkit takes a font of the
+/// system. See `assets/fonts/build.py`.
+fn add_fonts(cx: &App) {
+    let fonts: [&[u8]; 5] = [
+        include_bytes!("../../../assets/fonts/wgrsSans-Regular.ttf"),
+        include_bytes!("../../../assets/fonts/wgrsSans-Medium.ttf"),
+        include_bytes!("../../../assets/fonts/wgrsSans-SemiBold.ttf"),
+        include_bytes!("../../../assets/fonts/wgrsMono-Regular.ttf"),
+        include_bytes!("../../../assets/fonts/wgrsMono-Medium.ttf"),
+    ];
+    cx.text_system().add_fonts(fonts.map(Cow::Borrowed).to_vec()).expect("the bundled fonts are valid");
 }
 
-impl Fonts {
-    /// Asks in the background, so that it costs nothing while the GPU driver loads.
-    pub fn detect() -> thread::JoinHandle<Self> {
-        thread::spawn(|| {
-            let mono = thread::spawn(|| family("monospace"));
-            Self { text: family("sans-serif"), mono: mono.join().ok().flatten() }
-        })
-    }
-}
-
-fn family(generic: &str) -> Option<SharedString> {
-    let output = Command::new("fc-match").args(["--format", "%{family[0]}", generic]).output().ok()?;
-    let name = String::from_utf8(output.stdout).ok()?;
-    (output.status.success() && !name.is_empty()).then(|| name.into())
-}
-
-pub fn install(choice: settings::Theme, fonts: Fonts, cx: &mut App) {
+pub fn install(choice: settings::Theme, cx: &mut App) {
+    add_fonts(cx);
     let set: ThemeSet = serde_json::from_str(include_str!("theme.json")).expect("the bundled theme is valid");
-    for mut config in set.themes {
-        config.font_family = fonts.text.clone();
-        config.mono_font_family = fonts.mono.clone();
+    for config in set.themes {
         let config: Rc<ThemeConfig> = Rc::new(config);
         let theme = Theme::global_mut(cx);
         if config.mode.is_dark() {
@@ -66,12 +65,19 @@ pub fn install(choice: settings::Theme, fonts: Fonts, cx: &mut App) {
     }
     Theme::change(mode(choice, cx.window_appearance()), None, cx);
     Theme::update(cx, |theme| {
+        theme.motion = motion::tokens();
         // A blinking caret would wake the GPU twice a second for as long as a field has focus.
         theme.cursor_blink = CursorBlink::steady();
         // Out of the way of the buttons, which are at the top or, on pages, in a bar at the bottom.
         theme.notification.placement = Anchor::BottomRight;
         theme.notification.margins.bottom = px(64.);
     });
+}
+
+/// What says "connected" without words: the switch, the dot, the chart. The green for text is darker in the
+/// light theme.
+pub fn live(cx: &App) -> Hsla {
+    Theme::global(cx).chart_1
 }
 
 fn mode(choice: settings::Theme, system: WindowAppearance) -> ThemeMode {

@@ -6,42 +6,54 @@ use crate::{
     backend::{Failure, READ_TIMEOUT, within},
     format,
     list::{more_button, more_menu, switch_buttons},
+    motion,
     state::{Phase, Store, Tunnel},
-    traffic::Traffic,
-    widgets::{Tone, banner, content_width, is_narrow, message_page, phase_color, status_dot},
+    theme::live,
+    traffic::{Traffic, chart},
+    widgets::{
+        Copy, Switch, Tone, banner, content_width, heading, is_narrow, mono, panel, phase_color, status_dot,
+        tabular,
+    },
 };
 use futures::{
     channel::oneshot,
     future::{Either, select},
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, Pixels, Render,
-    SharedString, Styled as _, Subscription, Task, Window,
+    Anchor, AnyElement, App, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, Pixels, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
+    Window,
     component::{
-        ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
-        clipboard::Clipboard,
         h_flex,
         menu::DropdownMenu as _,
         scroll::ScrollableElement as _,
-        switch::Switch,
         v_flex,
     },
     div, list,
     prelude::FluentBuilder as _,
-    px,
+    px, transparent_black, uniform_list,
 };
 use std::{
+    collections::{HashMap, HashSet},
+    mem,
+    ops::Range,
     rc::Rc,
     time::{Duration, Instant},
 };
-use wgrs_common::dbus::{PeerInfo, TunnelStats};
+use wgrs_common::dbus::{PeerInfo, PeerStats, TunnelStats};
 
 /// Longer lines would be hard to follow from label to value.
-const MAX_WIDTH: Pixels = px(900.);
+const MAX_WIDTH: Pixels = px(880.);
 /// List items before the peers.
 const SECTIONS: usize = 2;
+const LABEL: Pixels = px(128.);
+/// For the short key of a peer, when there is room for it.
+const KEY: Pixels = px(96.);
+const HANDSHAKE: Pixels = px(96.);
+const BYTES: Pixels = px(84.);
 /// A peer can have thousands of ranges. Nobody reads them here.
 const MAX_RANGES: usize = 48;
 
@@ -72,12 +84,20 @@ pub struct Details {
     shown: Vec<Shown>,
     /// The config is being fetched for the editor.
     pub opening: bool,
-    traffic: Option<Traffic>,
+    /// Of all connected tunnels, so that choosing another one shows its last minute, too.
+    traffic: HashMap<String, Traffic>,
     traffic_failure: Option<Failure>,
     counting: Option<Task<()>>,
     /// Whether the last reading was drawn. The editor or the list can cover this view.
     drawn: bool,
+    /// Counts what happened to the tunnel that is shown, so that each time it connects is a new one.
+    changes: usize,
+    /// It connected while somebody was looking.
+    arrived: Option<usize>,
+    /// The peers that show everything about them, by public key.
+    open_peers: HashSet<String>,
     list: ListState,
+    several_scroll: UniformListScrollHandle,
     /// The connect button, which is where the keyboard focus enters.
     focus: FocusHandle,
     _store: Subscription,
@@ -101,11 +121,15 @@ impl Details {
             names: Vec::new(),
             shown: Vec::new(),
             opening: false,
-            traffic: None,
+            traffic: HashMap::new(),
             traffic_failure: None,
             counting: None,
             drawn: false,
+            changes: 0,
+            arrived: None,
+            open_peers: HashSet::new(),
             list: ListState::new(0, ListAlignment::Top, px(200.)),
+            several_scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
         }
     }
@@ -123,8 +147,9 @@ impl Details {
         if self.names != names {
             self.names = names;
             self.counting = None;
-            self.traffic = None;
             self.traffic_failure = None;
+            self.arrived = None;
+            self.open_peers.clear();
             self.list.reset(0);
             self.update(cx);
         }
@@ -155,6 +180,13 @@ impl Details {
         if shown == self.shown {
             return;
         }
+        if let ([before], [now]) = (&self.shown[..], &shown[..])
+            && before.tunnel.name == now.tunnel.name
+            && before.phase != now.phase
+        {
+            self.changes += 1;
+            self.arrived = (now.phase == Phase::Connected).then_some(self.changes);
+        }
         self.shown = shown;
         if let [only] = &self.shown[..] {
             let items = SECTIONS + only.tunnel.info.peers.len();
@@ -172,7 +204,6 @@ impl Details {
     fn count(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let connected = matches!(&self.shown[..], [only] if only.phase == Phase::Connected);
         if !connected {
-            self.traffic = None;
             self.traffic_failure = None;
         }
         if !connected || !window.is_visible() {
@@ -235,12 +266,16 @@ impl Details {
     fn counted(&mut self, result: Result<Vec<TunnelStats>, Failure>, at: Instant, cx: &mut Context<Self>) {
         match result {
             Ok(stats) => {
-                let stats = stats.into_iter().find(|stats| self.shows_only(&stats.name));
-                self.traffic = stats.map(|stats| Traffic::new(stats, at, self.traffic.as_ref()));
+                let mut before = mem::take(&mut self.traffic);
+                let read = stats.into_iter().map(|stats| {
+                    let before = before.remove(&stats.name);
+                    (stats.name.clone(), Traffic::new(stats, at, before))
+                });
+                self.traffic = read.collect();
                 self.traffic_failure = None;
             }
             Err(failure) => {
-                self.traffic = None;
+                self.traffic.clear();
                 self.traffic_failure = Some(failure);
             }
         }
@@ -248,7 +283,73 @@ impl Details {
         cx.notify();
     }
 
-    fn header(&self, only: &Shown, window: &Window, cx: &mut Context<Self>) -> Div {
+    /// The name with the state below it, and what can be done.
+    fn header(
+        &self,
+        name: impl Into<SharedString>,
+        state: Div,
+        actions: impl IntoIterator<Item = AnyElement>,
+        window: &Window,
+        cx: &App,
+    ) -> Div {
+        let narrow = is_narrow(window);
+        let top = self.list.logical_scroll_top();
+        let is_scrolled = top.item_ix > 0 || top.offset_in_item > px(0.);
+        // Only where something is on its way below it.
+        let edge = if is_scrolled && self.shown.len() == 1 { cx.theme().border } else { transparent_black() };
+        div().flex_none().border_b_1().border_color(edge).child(
+            h_flex()
+                .max_w(MAX_WIDTH + margin(window) * 2.)
+                .flex_wrap()
+                .items_start()
+                .gap_x_4()
+                .gap_y_3()
+                .px(margin(window))
+                .pt_3()
+                .pb_4()
+                .when(narrow, |header| {
+                    header.gap_x_2().child(
+                        Button::new("back")
+                            .ghost()
+                            .ml(px(-8.))
+                            .icon(IconName::ArrowLeft)
+                            .tooltip_with_action("Back", &Back, None)
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(Back), cx)),
+                    )
+                })
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w(px(140.))
+                        // As high as the buttons, so that it is on one line with them and the filter.
+                        .child(
+                            div()
+                                .h_8()
+                                .line_height(px(32.))
+                                .truncate()
+                                .text_xl()
+                                .font_semibold()
+                                .child(name.into()),
+                        )
+                        .child(state.h_5().text_sm()),
+                )
+                .child(h_flex().flex_none().gap_2().children(actions)),
+        )
+    }
+
+    fn state(&self, only: &Shown, cx: &App) -> Div {
+        let color = phase_color(only.phase, cx);
+        h_flex()
+            .gap_2()
+            .text_color(color)
+            .child(
+                status_dot(only.phase, cx)
+                    .children(self.arrived.map(|change| motion::pulse(("connected", change), live(cx)))),
+            )
+            .child(only.phase.label())
+    }
+
+    fn actions(&self, only: &Shown, cx: &mut Context<Self>) -> [AnyElement; 3] {
         let name = only.tunnel.name.clone();
         let phase = only.phase;
         let store = self.store.clone();
@@ -261,89 +362,48 @@ impl Details {
             })
             .when(!phase.is_on(), |button| button.primary())
             .disabled(matches!(phase, Phase::Disconnecting | Phase::Deleting))
-            .on_click({
-                let name = name.clone();
-                move |_, _, cx| {
-                    store.update(cx, |store, cx| store.set_active([name.clone()], !phase.is_on(), cx))
-                }
+            .on_click(move |_, _, cx| {
+                store.update(cx, |store, cx| store.set_active([name.clone()], !phase.is_on(), cx))
             });
         let busy = self.opening || phase == Phase::Deleting;
-
-        h_flex()
-            .flex_none()
-            .max_w(MAX_WIDTH)
-            .flex_wrap()
-            .gap_x_4()
-            .gap_y_3()
-            .px_5()
-            .pt_5()
-            .pb_4()
-            .when(is_narrow(window), |header| {
-                header.pl_3().child(
-                    Button::new("back")
-                        .ghost()
-                        .icon(IconName::ArrowLeft)
-                        .tooltip_with_action("Back", &Back, None)
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(Back), cx)),
-                )
-            })
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(140.))
-                    .gap_0p5()
-                    .child(div().truncate().text_lg().font_semibold().child(name))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .text_sm()
-                            .text_color(phase_color(phase, cx))
-                            .child(status_dot(phase, cx))
-                            .child(phase.label()),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap_2()
-                    .child(connect)
-                    .child(
-                        Button::new("edit")
-                            .label(if self.opening { "Opening…" } else { "Edit" })
-                            .disabled(busy)
-                            .tooltip_with_action("Edit the config", &EditTunnel, None)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DetailsEvent::Edit))),
-                    )
-                    .child(
-                        more_button().disabled(busy).dropdown_menu_with_anchor(Anchor::TopRight, more_menu),
-                    ),
-            )
+        let edit = Button::new("edit")
+            .ghost()
+            .label(if self.opening { "Opening…" } else { "Edit" })
+            .disabled(busy)
+            .tooltip_with_action("Edit the config", &EditTunnel, None)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(DetailsEvent::Edit)));
+        let more = more_button().disabled(busy).dropdown_menu_with_anchor(Anchor::TopRight, more_menu);
+        [edit.into_any_element(), more.into_any_element(), connect.into_any_element()]
     }
 
     fn item(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let [only] = &self.shown[..] else { return div().into_any_element() };
-        let stacked = content_width(window) < px(440.);
+        let width = content_width(window).min(MAX_WIDTH + margin(window) * 2.) - margin(window) * 2.;
         let item = match index {
             0 => {
-                let traffic = (only.phase == Phase::Connected).then(|| self.traffic(cx));
-                let parts: Vec<_> = self.banners(only, cx).into_iter().chain(traffic).collect();
+                let traffic = (only.phase == Phase::Connected).then(|| self.traffic(only, width, cx));
+                let banners = self.banners(only, cx).into_iter().map(IntoElement::into_any_element);
+                let parts: Vec<_> = banners.chain(traffic).collect();
                 let has_parts = !parts.is_empty();
-                v_flex().gap_4().children(parts).when(has_parts, |parts| parts.pb_5())
+                v_flex().gap_3().children(parts).when(has_parts, |parts| parts.pb_5())
             }
-            1 => self.interface(only, stacked, cx),
-            _ => match only.tunnel.info.peers.get(index - SECTIONS) {
-                Some(peer) => self.peer(index - SECTIONS, peer, stacked, cx),
-                None => return div().into_any_element(),
+            1 => self.interface(only, width, cx),
+            _ => match &only.tunnel.info.peers[..] {
+                [peer] => div().pb_6().child(self.peer(index - SECTIONS, peer, only, width, false, cx)),
+                peers => match peers.get(index - SECTIONS) {
+                    Some(peer) => self.peer_row(index - SECTIONS, peer, only, width, cx),
+                    None => return div().into_any_element(),
+                },
             },
         };
-        div().px_5().w_full().max_w(MAX_WIDTH).child(item.w_full()).into_any_element()
+        let item = item.w_full().max_w(MAX_WIDTH);
+        div().px(margin(window)).w_full().child(item).into_any_element()
     }
 
     fn banners(&self, only: &Shown, cx: &mut Context<Self>) -> Vec<Div> {
         let info = &only.tunnel.info;
         let problem = (!info.problem.is_empty()).then(|| {
             let edit = Button::new("fix")
-                .outline()
                 .small()
                 .label("Edit")
                 .disabled(self.opening)
@@ -352,16 +412,16 @@ impl Details {
         });
         let changes = only.needs_reconnect.then(|| {
             let (store, name) = (self.store.clone(), only.tunnel.name.clone());
-            let reconnect =
-                Button::new("reconnect").outline().small().label("Reconnect").on_click(move |_, _, cx| {
-                    store.update(cx, |store, cx| store.reconnect(name.clone(), cx))
-                });
+            let reconnect = Button::new("reconnect")
+                .small()
+                .label("Reconnect")
+                .on_click(move |_, _, cx| store.update(cx, |store, cx| store.reconnect(name.clone(), cx)));
             banner(Tone::Neutral, "Reconnect to apply the changes.", Some(reconnect.into_any_element()), cx)
         });
         let failure = only.failure.clone().map(|failure| {
             let text = v_flex()
                 .child(div().font_medium().child("Could not connect"))
-                .child(div().text_color(cx.theme().muted_foreground).child(failure));
+                .child(div().text_color(cx.theme().sidebar_foreground).child(failure));
             banner(Tone::Error, text, None, cx)
         });
         let traffic = self.traffic_failure.as_ref().map(|failure| {
@@ -370,193 +430,401 @@ impl Details {
         [problem, changes, failure, traffic].into_iter().flatten().collect()
     }
 
-    fn traffic(&self, cx: &App) -> Div {
-        let traffic = self.traffic.as_ref();
-        let rate = traffic.and_then(|traffic| traffic.rate);
-        let missing = || "–".to_owned();
-        let cell = |label: &'static str, value: String, detail: String| {
+    fn traffic(&self, only: &Shown, width: Pixels, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let traffic = self.traffic.get(only.tunnel.name.as_str());
+        let quiet = |text: String| div().text_xs().text_color(theme.muted_foreground).child(text);
+        let rate = |label: &'static str, mark: Div, rate: Option<f64>, total: Option<u64>| {
+            let (number, unit) = rate
+                .map(format::rate)
+                .unwrap_or_else(|| "– ".into())
+                .split_once(' ')
+                .map_or_else(Default::default, |(number, unit)| (number.to_owned(), unit.to_owned()));
             v_flex()
                 .flex_1()
-                .min_w(px(130.))
-                .gap_0p5()
-                .px_3()
-                .py_2()
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(label))
-                .child(div().text_base().font_medium().child(value))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(detail))
+                .min_w(px(128.))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(mark)
+                        .child(div().text_sm().text_color(theme.sidebar_foreground).child(label)),
+                )
+                .child(
+                    h_flex()
+                        .items_baseline()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(24.))
+                                .line_height(px(32.))
+                                .font_medium()
+                                .font_features(tabular())
+                                .child(number),
+                        )
+                        .child(div().text_sm().text_color(theme.muted_foreground).child(unit)),
+                )
+                .child(
+                    quiet(
+                        total.map_or_else(String::new, |total| format!("{} in total", format::bytes(total))),
+                    )
+                    .h_4(),
+                )
         };
-        let total = |count: Option<u64>| match count {
-            Some(count) => format!("{} in total", format::bytes(count)),
-            None => " ".into(),
+        let handshake = match traffic {
+            Some(Traffic { last_handshake: 0, .. }) => "None yet".into(),
+            Some(traffic) => format::age(traffic.last_handshake),
+            None => String::new(),
         };
-        h_flex()
+        let numbers = h_flex()
             .flex_wrap()
-            .rounded(cx.theme().radius_lg)
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(cell(
+            .items_start()
+            .gap_x_4()
+            .gap_y_3()
+            .px_4()
+            .pt(px(14.))
+            .child(rate(
                 "Receiving",
-                rate.map_or_else(missing, |rate| format::rate(rate.received)),
-                total(traffic.map(|traffic| traffic.total.received)),
+                div().w_2().h_2().rounded(px(2.)).bg(live(cx)),
+                traffic.and_then(|traffic| traffic.rate).map(|rate| rate.received),
+                traffic.map(|traffic| traffic.total.received),
             ))
-            .child(cell(
+            .child(rate(
                 "Sending",
-                rate.map_or_else(missing, |rate| format::rate(rate.sent)),
-                total(traffic.map(|traffic| traffic.total.sent)),
+                div().w_2().h(px(2.)).rounded(px(1.)).bg(theme.chart_2),
+                traffic.and_then(|traffic| traffic.rate).map(|rate| rate.sent),
+                traffic.map(|traffic| traffic.total.sent),
             ))
-            .child(cell(
-                "Last handshake",
-                traffic.map_or_else(missing, |traffic| format::age(traffic.last_handshake)),
-                match traffic {
-                    Some(traffic) if traffic.last_handshake == 0 => "No peer has answered yet".into(),
-                    _ => " ".into(),
-                },
-            ))
+            .child(
+                v_flex()
+                    .when(width >= px(460.), |last| last.items_end())
+                    .child(div().text_sm().text_color(theme.sidebar_foreground).child("Last handshake"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .line_height(px(32.))
+                            .font_features(tabular())
+                            .text_color(theme.muted_foreground)
+                            .child(handshake),
+                    ),
+            );
+        let panel = panel(cx)
+            .overflow_hidden()
+            .child(numbers)
+            .child(div().pt_3().w_full().h(px(108.)).child(chart(traffic, cx)));
+        match self.arrived {
+            Some(change) => motion::arrive(("traffic", change), panel).into_any_element(),
+            None => panel.into_any_element(),
+        }
     }
 
-    fn interface(&self, only: &Shown, stacked: bool, cx: &App) -> Div {
+    fn interface(&self, only: &Shown, width: Pixels, cx: &App) -> Div {
         let info = &only.tunnel.info;
-        let port = match (info.listen_port, &self.traffic) {
-            (0, Some(traffic)) if traffic.listen_port != 0 => format!("{} (automatic)", traffic.listen_port),
-            (0, _) => "Automatic".into(),
-            (port, _) => port.to_string(),
-        };
-        let mtu = if info.mtu == 0 { "Automatic".into() } else { info.mtu.to_string() };
         let store = self.store.clone();
         let name = only.tunnel.name.clone();
-        let autostart = Switch::new("autostart")
-            .small()
-            .checked(only.autostart)
-            .color(cx.theme().success)
-            .accessibility_label("Connect at boot")
-            .on_click(move |&on, _, cx| {
+        let autostart =
+            Switch::new("autostart", "Connect at boot", only.autostart).on_change(move |on, _, cx| {
                 store.update(cx, |store, cx| store.set_autostart(name.clone(), on, cx))
             });
-        let peers = match info.peers.len() {
-            0 => "No peers".into(),
-            1 => "Peer".into(),
-            count => format!("{count} peers"),
-        };
+        let field = |label, value: AnyElement| field(label, value, width, cx);
 
-        v_flex()
-            .child(title("Interface", cx))
-            .child(
-                card(cx)
-                    .when(!info.public_key.is_empty(), |card| {
-                        card.child(row("Public key", key(&info.public_key, "interface-key", cx), stacked, cx))
-                    })
-                    .child(row("Addresses", items(&info.addresses, "None", cx), stacked, cx))
-                    .child(row("DNS", items(&info.dns, "Unchanged", cx), stacked, cx))
-                    .child(row("Listen port", div().child(port), stacked, cx))
-                    .child(row("MTU", div().child(mtu), stacked, cx))
-                    .when(info.has_hooks, |card| {
-                        let text = div().child("Runs commands as root when it connects or disconnects");
-                        card.child(row("Commands", text.text_color(cx.theme().warning), stacked, cx))
-                    })
-                    .child(row("Connect at boot", div().child(autostart), stacked, cx)),
-            )
-            .child(title(peers, cx).mt_5())
+        let own = v_flex()
+            .child(heading("Interface", cx).pb_1())
+            .when(!info.addresses.is_empty(), |own| {
+                own.child(field("Addresses", values("address", &info.addresses, cx)))
+            })
+            .when(!info.dns.is_empty(), |own| own.child(field("DNS", values("dns", &info.dns, cx))))
+            .when(!info.public_key.is_empty(), |own| {
+                own.child(field("Public key", key("interface-key", &info.public_key, cx)))
+            })
+            .when(info.listen_port != 0, |own| {
+                own.child(field("Listen port", info.listen_port.to_string().into_any_element()))
+            })
+            .when(info.mtu != 0, |own| own.child(field("MTU", info.mtu.to_string().into_any_element())))
+            .when(info.has_hooks, |own| {
+                let text = div().child("Runs commands as root when it connects or disconnects");
+                own.child(field("Commands", text.text_color(cx.theme().warning).into_any_element()))
+            })
+            .child(field("Connect at boot", h_flex().h_5().child(autostart).into_any_element()));
+
+        let count = info.peers.len();
+        let has_stats = only.phase == Phase::Connected;
+        let peers = match count {
+            0 => heading("No peers", cx).pb_6(),
+            1 => heading("Peer", cx).pb_1(),
+            _ => {
+                let name = |text: &'static str| div().flex_none().text_right().child(text);
+                let columns = h_flex()
+                    .flex_1()
+                    .gap_3()
+                    .justify_end()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(name("Handshake").w(HANDSHAKE))
+                    .when(width >= px(520.), |columns| {
+                        columns.child(name("Received").w(BYTES)).child(name("Sent").w(BYTES))
+                    });
+                h_flex()
+                    .h_8()
+                    .child(heading(format!("{count} peers"), cx).flex_none())
+                    .when(has_stats, |row| row.child(columns))
+            }
+        };
+        own.child(peers.mt_6())
     }
 
-    fn peer(&self, index: usize, peer: &PeerInfo, stacked: bool, cx: &App) -> Div {
-        let stats = self.traffic.as_ref().and_then(|traffic| traffic.peer(&peer.public_key));
+    /// One of several: what tells it apart, and whether it is there. A click shows the rest.
+    fn peer_row(
+        &self,
+        index: usize,
+        peer: &PeerInfo,
+        only: &Shown,
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = cx.theme();
+        let is_open = self.open_peers.contains(&peer.public_key);
+        let stats = self.stats(peer, only);
         let endpoint = match stats {
-            // The address in use, where the config has a name or nothing at all.
-            Some(stats) if !stats.endpoint.is_empty() && stats.endpoint != peer.endpoint => {
-                let configured = Some(&peer.endpoint).filter(|endpoint| !endpoint.is_empty());
-                mono(
-                    configured.map_or_else(
-                        || stats.endpoint.clone(),
-                        |configured| format!("{configured} ({})", stats.endpoint),
-                    ),
-                    cx,
+            Some(stats) if peer.endpoint.is_empty() => &stats.endpoint,
+            _ => &peer.endpoint,
+        };
+        let ranges = match &peer.allowed_ips[..] {
+            [] => String::new(),
+            [only] => only.clone(),
+            [first, rest @ ..] => format!("{first} +{}", rest.len()),
+        };
+        // The endpoint is what people know, and a peer that comes to us has a range instead.
+        let (first, second) = if endpoint.is_empty() { (&ranges, "") } else { (endpoint, &ranges[..]) };
+        let number = |text: String, width: Pixels| {
+            div().flex_none().w(width).text_right().font_features(tabular()).child(text)
+        };
+        let (key, hover, ring) = (peer.public_key.clone(), theme.list_hover, theme.ring);
+        let arrow = if is_open { IconName::ChevronDown } else { IconName::ChevronRight };
+        let row = h_flex()
+            .id(("peer", index))
+            .role(Role::Button)
+            .aria_label(format!("Peer {first}"))
+            .aria_expanded(is_open)
+            .tab_index(0)
+            .h(px(36.))
+            // What it contains lines up with the rest of the page.
+            .mx(px(-8.))
+            .px(px(7.))
+            .gap_3()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(transparent_black())
+            .cursor_pointer()
+            .hover(move |row| row.bg(hover))
+            .focus_visible(move |row| row.border_color(ring))
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .child(Icon::new(arrow).size(px(14.)).flex_none())
+                    .child(mono(first.clone(), cx).flex_1().min_w_0().truncate().text_color(theme.foreground))
+                    .when(width >= px(640.) && !second.is_empty(), |row| {
+                        row.child(mono(second.to_owned(), cx).flex_1().min_w_0().truncate())
+                    })
+                    .when(width >= px(780.), |row| {
+                        row.child(mono(short_key(&peer.public_key), cx).flex_none().w(KEY))
+                    }),
+            )
+            .when_some(stats, |row, stats| {
+                row.child(number(format::age(stats.last_handshake), HANDSHAKE)).when(
+                    width >= px(520.),
+                    |row| {
+                        row.child(number(format::bytes(stats.received), BYTES))
+                            .child(number(format::bytes(stats.sent), BYTES))
+                    },
                 )
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.open_peers.remove(&key) {
+                    this.open_peers.insert(key.clone());
+                }
+                this.list.remeasure_items(SECTIONS + index..SECTIONS + index + 1);
+                cx.notify();
+            }));
+        div().child(row).when(is_open, |item| {
+            item.child(div().pl(px(22.)).pb_3().child(self.peer(
+                index,
+                peer,
+                only,
+                width - px(22.),
+                width >= px(520.),
+                cx,
+            )))
+        })
+    }
+
+    fn stats(&self, peer: &PeerInfo, only: &Shown) -> Option<&PeerStats> {
+        let traffic = self.traffic.get(only.tunnel.name.as_str()).filter(|_| only.phase == Phase::Connected);
+        traffic.and_then(|traffic| traffic.peer(&peer.public_key))
+    }
+
+    /// `counted` means that the numbers are already somewhere else.
+    fn peer(
+        &self,
+        index: usize,
+        peer: &PeerInfo,
+        only: &Shown,
+        width: Pixels,
+        counted: bool,
+        cx: &App,
+    ) -> Div {
+        let quiet = |text: String| div().text_color(cx.theme().muted_foreground).child(text);
+        let copy = |name: &'static str, value: &str| {
+            Copy::new((name, index), value.to_owned(), mono(value.to_owned(), cx)).into_any_element()
+        };
+        let stats = self.stats(peer, only);
+        // The address in use, where the config has a name or nothing at all.
+        let in_use =
+            stats.map(|stats| &stats.endpoint).filter(|used| !used.is_empty() && **used != peer.endpoint);
+        let endpoint = match (&peer.endpoint, in_use) {
+            (configured, None) if configured.is_empty() => {
+                quiet("Waits for the peer to connect".into()).into_any_element()
             }
-            _ if peer.endpoint.is_empty() => div().child("Waits for the peer to connect"),
-            _ => mono(peer.endpoint.clone(), cx),
+            (configured, None) => copy("endpoint", configured),
+            (configured, Some(used)) if configured.is_empty() => copy("endpoint-used", used),
+            (configured, Some(used)) => v_flex()
+                .items_start()
+                .child(copy("endpoint", configured))
+                .child(copy("endpoint-used", used))
+                .into_any_element(),
         };
         let shown = &peer.allowed_ips[..peer.allowed_ips.len().min(MAX_RANGES)];
-        let more = peer.allowed_ips.len() - shown.len();
         let mut allowed = shown.join(", ");
-        if more > 0 {
-            allowed += &format!(" and {more} more");
+        if shown.len() < peer.allowed_ips.len() {
+            allowed += &format!(" and {} more", peer.allowed_ips.len() - shown.len());
         }
+        let field = |label, value: AnyElement| field(label, value, width, cx);
 
-        let card = card(cx)
-            .mb_3()
-            .child(row("Public key", key(&peer.public_key, ("peer-key", index), cx), stacked, cx))
-            .child(row("Endpoint", endpoint, stacked, cx))
-            .child(row("Allowed IPs", items(&[allowed], "None", cx), stacked, cx))
-            .when(peer.persistent_keepalive > 0, |card| {
+        v_flex()
+            .child(field("Endpoint", endpoint))
+            .when(!allowed.is_empty(), |peer_fields| {
+                let all = Copy::new(("allowed", index), peer.allowed_ips.join(", "), mono(allowed, cx));
+                peer_fields.child(field("Allowed IPs", all.into_any_element()))
+            })
+            .child(field("Public key", key(("peer-key", index), &peer.public_key, cx)))
+            .when(peer.persistent_keepalive > 0, |fields| {
                 let text = format!("Every {} s", peer.persistent_keepalive);
-                card.child(row("Keepalive", div().child(text), stacked, cx))
+                fields.child(field("Keepalive", text.into_any_element()))
             })
-            .when(peer.has_preshared_key, |card| {
-                card.child(row("Preshared key", div().child("Set"), stacked, cx))
+            .when(peer.has_preshared_key, |fields| {
+                fields.child(field("Preshared key", "Set".into_any_element()))
             })
-            .when_some(stats, |card, stats| {
+            .when_some(stats.filter(|_| !counted && only.tunnel.info.peers.len() > 1), |fields, stats| {
                 let transfer =
                     format!("{} received, {} sent", format::bytes(stats.received), format::bytes(stats.sent));
-                card.child(row("Handshake", div().child(format::age(stats.last_handshake)), stacked, cx))
-                    .child(row("Transfer", div().child(transfer), stacked, cx))
-            });
-        div().child(card)
+                fields.child(field("Transfer", transfer.into_any_element()))
+            })
     }
 
-    fn several(&self, cx: &App) -> Div {
-        let connected = self.shown.iter().filter(|shown| shown.tunnel.info.active).count();
+    fn several_state(&self, cx: &App) -> Div {
+        let connected = self.shown.iter().filter(|shown| shown.phase == Phase::Connected).count();
         let text = match connected {
-            0 => "None of them is connected.".into(),
-            count if count == self.shown.len() => "All of them are connected.".into(),
-            1 => "1 of them is connected.".into(),
-            count => format!("{count} of them are connected."),
+            0 => "None connected".into(),
+            count if count == self.shown.len() => "All connected".into(),
+            count => format!("{count} connected"),
         };
-        let actions = h_flex()
-            .gap_2()
-            .children(switch_buttons(self.names.clone(), &self.store, cx))
-            .child(more_button().dropdown_menu_with_anchor(Anchor::TopRight, more_menu));
-        let title = format!("{} tunnels selected", self.shown.len());
-        message_page(IconName::Network, title, text, Some(actions.into_any_element()), cx)
+        div().text_color(cx.theme().muted_foreground).child(text)
+    }
+
+    fn several(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let margin = margin(window);
+        let row = move |shown: &Shown, cx: &App| {
+            let tunnel = &shown.tunnel;
+            let text = match &shown.failure {
+                Some(_) if !shown.phase.is_busy() => {
+                    div().text_color(cx.theme().danger).child("Could not connect")
+                }
+                _ => div().text_color(phase_color(shown.phase, cx)).child(shown.phase.label()),
+            };
+            h_flex()
+                .h(px(36.))
+                .px(margin)
+                .gap_3()
+                .text_sm()
+                .child(status_dot(shown.phase, cx))
+                .child(div().flex_1().min_w_0().truncate().child(tunnel.name.clone()))
+                .when(margin > px(16.), |row| {
+                    let summary = tunnel.summary.clone();
+                    row.child(
+                        mono(summary, cx)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                })
+                .child(text.flex_none().w(px(128.)).text_right())
+                .into_any_element()
+        };
+        let rows = uniform_list(
+            "selected",
+            self.shown.len(),
+            cx.processor(move |this, range: Range<usize>, _, cx| {
+                this.shown[range].iter().map(|shown| row(shown, cx)).collect()
+            }),
+        );
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .max_w(MAX_WIDTH + margin * 2.)
+            .relative()
+            .child(rows.track_scroll(&self.several_scroll).size_full())
+            .vertical_scrollbar(&self.several_scroll)
     }
 }
 
-fn title(text: impl Into<SharedString>, cx: &App) -> Div {
-    div().pb_2().text_sm().font_semibold().text_color(cx.theme().muted_foreground).child(text.into())
+/// Between the content and the edges of its pane.
+fn margin(window: &Window) -> Pixels {
+    if is_narrow(window) { px(16.) } else { px(24.) }
 }
 
-fn card(cx: &App) -> Div {
-    v_flex().w_full().px_3().py_1p5().rounded(cx.theme().radius_lg).border_1().border_color(cx.theme().border)
-}
-
-fn row(label: &'static str, value: Div, stacked: bool, cx: &App) -> Div {
+/// The same place in every line, so that a column of them can be read downwards.
+fn field(label: &'static str, value: AnyElement, width: Pixels, cx: &App) -> Div {
+    let stacked = width < px(400.);
     div()
         .flex()
         .w_full()
-        .py_1p5()
+        .py(px(5.))
         .text_sm()
         .line_height(px(20.))
-        .map(|row| if stacked { row.flex_col() } else { row.items_start().gap_4() })
-        .child(div().flex_none().w(px(112.)).text_color(cx.theme().muted_foreground).child(label))
-        .child(value.min_w_0().when(!stacked, |value| value.flex_1()))
+        .map(|field| if stacked { field.flex_col() } else { field.items_start() })
+        .child(div().flex_none().w(LABEL).text_color(cx.theme().muted_foreground).child(label))
+        .child(
+            div()
+                .flex()
+                .min_w_0()
+                .map(|cell| if stacked { cell.w_full() } else { cell.flex_1() })
+                .child(value),
+        )
 }
 
-fn mono(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .font_family(cx.theme().mono_font_family.clone())
-        .text_size(cx.theme().mono_font_size)
-        .child(text.into())
-}
-
-fn key(key: &str, id: impl Into<gpui_kit::ElementId>, cx: &App) -> Div {
+fn values(id: &'static str, values: &[String], cx: &App) -> AnyElement {
+    let copy =
+        |(index, value): (usize, &String)| Copy::new((id, index), value.clone(), mono(value.clone(), cx));
     h_flex()
-        .gap_1()
-        .child(mono(key.to_owned(), cx).truncate())
-        .child(div().flex_none().my(px(-2.)).child(Clipboard::new(id).value(key.to_owned()).tooltip("Copy")))
+        .w_full()
+        .flex_wrap()
+        .gap_x_3()
+        .children(values.iter().take(MAX_RANGES).enumerate().map(copy))
+        .into_any_element()
 }
 
-fn items(items: &[String], none: &'static str, cx: &App) -> Div {
-    let text = items.join(", ");
-    if text.is_empty() { div().child(none) } else { mono(text, cx) }
+fn key(id: impl Into<ElementId>, key: &str, cx: &App) -> AnyElement {
+    Copy::new(id, key.to_owned(), mono(key.to_owned(), cx).truncate()).into_any_element()
+}
+
+/// Enough to tell two peers apart. The rest is one click away.
+fn short_key(key: &str) -> String {
+    format!("{}…", key.chars().take(8).collect::<String>())
 }
 
 impl Render for Details {
@@ -566,21 +834,32 @@ impl Render for Details {
         let pane = v_flex().size_full().key_context("Details");
         match &self.shown[..] {
             [] => pane,
-            [only] => pane.child(self.header(only, window, cx)).child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child(
-                        list(
-                            self.list.clone(),
-                            cx.processor(|this, index, window, cx| this.item(index, window, cx)),
+            [only] => {
+                let name = only.tunnel.name.clone();
+                pane.child(self.header(name, self.state(only, cx), self.actions(only, cx), window, cx)).child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .child(
+                            list(
+                                self.list.clone(),
+                                cx.processor(|this, index, window, cx| this.item(index, window, cx)),
+                            )
+                            .size_full(),
                         )
-                        .size_full(),
-                    )
-                    .vertical_scrollbar(&self.list),
-            ),
-            _ => pane.child(self.several(cx)),
+                        .vertical_scrollbar(&self.list),
+                )
+            }
+            several => {
+                let title = format!("{} tunnels selected", several.len());
+                let more = more_button().dropdown_menu_with_anchor(Anchor::TopRight, more_menu);
+                let actions = switch_buttons(self.names.clone(), &self.store, cx);
+                let actions = actions.map(IntoElement::into_any_element);
+                let actions = [more.into_any_element()].into_iter().chain(actions);
+                pane.child(self.header(title, self.several_state(cx), actions, window, cx))
+                    .child(self.several(window, cx))
+            }
         }
     }
 }

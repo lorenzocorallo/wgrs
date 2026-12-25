@@ -5,13 +5,13 @@ use crate::{
     frame,
     selection::Selection,
     state::{Phase, Status, Store, Tunnel},
-    widgets::{is_narrow, phase_color, revive, status_dot},
+    widgets::{Switch, is_narrow, revive, tabular},
 };
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollStrategy,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
-    Window,
+    Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -19,7 +19,6 @@ use gpui_kit::{
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
         scroll::ScrollableElement as _,
-        switch::Switch,
         v_flex,
     },
     div,
@@ -27,6 +26,8 @@ use gpui_kit::{
     px, uniform_list,
 };
 use std::{collections::HashSet, ops::Range, rc::Rc};
+
+const ROW: Pixels = px(48.);
 
 pub enum ListEvent {
     /// The selection changed: because the user chose something, or because a tunnel is gone or
@@ -237,7 +238,7 @@ impl TunnelList {
         let theme = cx.theme();
 
         let (summary, color) = if phase.is_busy() {
-            (phase.label().into(), phase_color(phase, cx))
+            (phase.label().into(), theme.muted_foreground)
         } else if store.failure(&name).is_some() {
             ("Could not connect".into(), theme.danger)
         } else if !tunnel.info.problem.is_empty() {
@@ -245,25 +246,16 @@ impl TunnelList {
         } else {
             (tunnel.summary.clone(), theme.muted_foreground)
         };
-
-        let switch = Switch::new("active")
-            .small()
-            .tab_stop(false)
-            .checked(phase.is_on())
-            .disabled(phase == Phase::Deleting)
-            .color(theme.success)
-            .accessibility_label(format!("Connect {name}"))
-            .on_click({
-                let store = self.store.clone();
-                let name = name.clone();
-                move |&on, _, cx| store.update(cx, |store, cx| store.set_active([name.clone()], on, cx))
-            });
+        let store = self.store.clone();
+        let switched = name.clone();
+        let switch = Switch::tunnel("active", format!("Connect {name}"), phase).tab_stop(false).on_change(
+            move |on, _, cx| store.update(cx, |store, cx| store.set_active([switched.clone()], on, cx)),
+        );
 
         let row = h_flex()
             .id(name.clone())
             .size_full()
-            .pl_3()
-            .gap_3()
+            .pl(px(11.))
             .rounded(theme.radius)
             .border_1()
             .border_color(gpui_kit::transparent_black())
@@ -272,28 +264,35 @@ impl TunnelList {
                 false => row.hover(|row| row.bg(theme.list_hover)),
             })
             .when(has_cursor, |row| row.border_color(theme.ring))
-            .child(status_dot(phase, cx))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(1.))
-                    .child(div().truncate().text_sm().font_medium().child(name.clone()))
-                    .child(div().truncate().text_xs().text_color(color).child(summary)),
+                    // What is connected is what matters.
+                    .text_color(if phase.is_on() { theme.foreground } else { theme.sidebar_foreground })
+                    .child(div().truncate().text_sm().line_height(px(18.)).font_medium().child(name.clone()))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .line_height(px(16.))
+                            .text_color(color)
+                            .font_features(tabular())
+                            .child(summary),
+                    ),
             )
             .child(
                 // The whole end of the row belongs to the switch, so that a near miss does not
                 // select the row.
-                h_flex()
+                div()
                     .h_full()
-                    .px_3()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(switch),
+                    .child(switch.h_full().pl_4().pr(px(11.))),
             )
             .on_click(
                 cx.listener(move |this, event, window, cx| this.click(name.clone(), event, window, cx)),
             );
-        div().h(px(50.)).w_full().px_2().child(row).into_any_element()
+        div().h(ROW).w_full().px_2().child(row).into_any_element()
     }
 
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -317,7 +316,6 @@ impl TunnelList {
                 )
                 .child(
                     Button::new("clear-filter")
-                        .outline()
                         .small()
                         .label("Clear filter")
                         .on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx))),
@@ -348,8 +346,9 @@ impl TunnelList {
         let footer = h_flex()
             .flex_none()
             .h(px(44.))
-            .px_3()
-            .gap_2()
+            .pl(px(20.))
+            .pr_3()
+            .gap_1()
             .border_t_1()
             .border_color(cx.theme().border)
             .text_xs()
@@ -375,7 +374,7 @@ impl TunnelList {
             (0, 0) if any_on => div().child("Connecting…"),
             (0, 0) => div().child("None connected"),
             (count, hidden) => v_flex()
-                .child(div().truncate().child(format!("{count} of {total} connected")))
+                .child(div().truncate().child(format!("{count} connected")))
                 .when(hidden > 0, |text| text.child(format!("and {hidden} hidden"))),
         };
         footer
@@ -441,7 +440,7 @@ pub fn switch_buttons(names: Vec<SharedString>, store: &Entity<Store>, cx: &App)
 }
 
 pub fn more_button() -> Button {
-    Button::new("more").icon(IconName::Ellipsis).accessibility_label("More").tooltip("More")
+    Button::new("more").ghost().icon(IconName::Ellipsis).accessibility_label("More").tooltip("More")
 }
 
 /// What else can be done with the selected tunnels.
@@ -462,7 +461,7 @@ impl Render for TunnelList {
                 h_flex()
                     .flex_none()
                     .gap_2()
-                    .p_2()
+                    .p_3()
                     .on_action(cx.listener(|this, _: &FocusList, window, cx| this.focus.focus(window, cx)))
                     .on_action(cx.listener(|this, _: &Back, window, cx| this.clear_filter(window, cx)))
                     .key_context("Filter")

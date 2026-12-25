@@ -14,6 +14,7 @@ mod held_key;
 mod import;
 mod instance;
 mod list;
+mod motion;
 mod page;
 mod preferences;
 mod selection;
@@ -61,11 +62,11 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let fonts = theme::Fonts::detect();
     let settings = Settings::load();
     gpui_kit::application().with_assets(theme::Icons).run(move |cx| {
         gpui_kit::init(cx);
-        theme::install(settings.theme, fonts.join().expect("looking up fonts does not panic"), cx);
+        theme::install(settings.theme, cx);
+        motion::heed_desktop(cx);
         actions::bind_keys(cx);
         held_key::install(cx);
         window::run(request, settings, primary, cx);

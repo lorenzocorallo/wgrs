@@ -5,14 +5,14 @@ use crate::{
     page::{PageEvent, column, page},
     preferences::Preferences,
     state::{Phase, Store},
-    widgets::{phase_color, segmented, status_dot},
+    widgets::{Switch, phase_color, segmented, status_dot},
 };
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
     component::{
         ActiveTheme as _, Sizable as _, StyledExt as _, button::Button, h_flex,
-        scroll::ScrollableElement as _, switch::Switch, v_flex,
+        scroll::ScrollableElement as _, v_flex,
     },
     div, px,
 };
@@ -35,11 +35,8 @@ pub fn theme_choice(preferences: &Entity<Preferences>, cx: &App) -> AnyElement {
 pub fn tray_switch(preferences: &Entity<Preferences>, cx: &App) -> AnyElement {
     let on = preferences.read(cx).get().tray;
     let preferences = preferences.clone();
-    Switch::new("tray")
-        .checked(on)
-        .color(cx.theme().success)
-        .accessibility_label("Tray icon")
-        .on_click(move |&on, _, cx| {
+    Switch::new("tray", "Tray icon", on)
+        .on_change(move |on, _, cx| {
             preferences.update(cx, |preferences, cx| {
                 preferences.change(move |settings| settings.tray = on, cx);
             });

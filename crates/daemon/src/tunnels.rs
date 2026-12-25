@@ -321,7 +321,7 @@ impl Tunnels {
                 Err(e) if e.contains("is not a WireGuard interface") => {}
                 // A `wg-quick` that is not under our control deleted the same rules, for example an
                 // `up` that failed. Without its rules, the tunnel looks connected but is not used.
-                Err(e) if e.contains("RTNETLINK answers: No such file or directory") => {}
+                Err(e) if e.contains(systemd::RULE_GONE) => {}
                 result => return result,
             }
         }

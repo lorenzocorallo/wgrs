@@ -4,7 +4,7 @@ use crate::store::hex;
 use futures_lite::{StreamExt as _, future, stream};
 use serde::Serialize;
 use std::{collections::BTreeSet, fs, process::Command, time::Duration};
-use wgrs_core::TunnelName;
+use wgrs_core::{TunnelName, config::Cidr};
 use zbus::{
     Connection, MatchRule, MessageStream,
     message::{Message, Type as MessageType},
@@ -22,6 +22,9 @@ const ENABLED_UNITS: &str = "/etc/systemd/system";
 /// systemd kills a unit that does not stop within 90 seconds. Longer than that means that we lost
 /// track of the job, for example because systemd was restarted.
 const JOB_LOST: Duration = Duration::from_secs(120);
+
+/// The reason when `wg-quick` wanted to delete one of its routing rules, but another one was faster.
+pub const RULE_GONE: &str = "another tunnel went down at the same moment; try again";
 
 pub struct Systemd {
     conn: Connection,
@@ -242,8 +245,50 @@ fn summarize(log: &str) -> String {
     const MAX_LINES: usize = 3;
     const MAX_CHARS: usize = 200;
     let mut lines: Vec<String> = Vec::new();
-    // `[#] ` starts the lines in which wg-quick repeats the commands it runs.
-    for line in log.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with("[#]")) {
+    let mut command = "";
+    // `wg` says this after the actual reason.
+    let is_useful = |line: &&str| !line.is_empty() && *line != "Configuration parsing error";
+    for line in log.lines().map(str::trim).filter(is_useful) {
+        // This starts the lines in which wg-quick repeats the commands it runs.
+        if line.starts_with("[#]") {
+            command = line;
+            continue;
+        }
+        // The last step of cleaning up. A `wg-quick` that is stopped cleans up twice, and then complains
+        // that there is nothing left. And bash says that a command was killed, newer versions with its line in
+        // `wg-quick`.
+        if command.starts_with("[#] ip link delete dev ")
+            || line == "Terminated"
+            || line.ends_with("\"$@\"")
+            || line.ends_with("( eval \"$hook\" )")
+        {
+            continue;
+        }
+        let explained = if line == "RTNETLINK answers: File exists" {
+            added_route(command).map(|network| {
+                format!(
+                    "another connection already has a route to {network}; disconnect it or change the allowed IPs"
+                )
+            })
+        } else if line.ends_with("resolvconf: command not found") {
+            Some(
+                "tunnels with a DNS setting need the program resolvconf; \
+                 install systemd-resolvconf or openresolv"
+                    .into(),
+            )
+        } else if line == "RTNETLINK answers: No such file or directory"
+            && ["[#] ip -4 rule delete table ", "[#] ip -6 rule delete table "]
+                .iter()
+                .any(|delete| command.starts_with(delete))
+        {
+            Some(RULE_GONE.into())
+        } else {
+            None
+        };
+        if let Some(line) = explained {
+            lines.push(line);
+            continue;
+        }
         // `wg` quotes what it does not understand, and that can be a mistyped key.
         let quotes_secret = ["Key is not the correct length or format", "Line unrecognized"]
             .into_iter()
@@ -265,6 +310,13 @@ fn summarize(log: &str) -> String {
     lines.split_off(lines.len().saturating_sub(MAX_LINES)).join("; ")
 }
 
+/// The network in `[#] ip -4 route add NETWORK dev NAME`. Other parts of a command are not for users.
+fn added_route(command: &str) -> Option<Cidr> {
+    let mut words = command.strip_prefix("[#] ip -")?.split_whitespace();
+    let is_route = matches!(words.next()?, "4" | "6") && words.next()? == "route" && words.next()? == "add";
+    words.next().filter(|_| is_route)?.parse().ok()
+}
+
 /// Whether there may be a WireGuard key in `word`: 43 base64 characters and a `=`.
 fn contains_key(word: &str) -> bool {
     word.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/'))).any(|run| run.len() >= 43)
@@ -281,6 +333,7 @@ mod tests {
             "[#] ip link add dev wg0 type wireguard\n\
              Key is not the correct length or format: `{key}'\n\
              Line unrecognized: `PrivateKey={key}'\n\
+             Configuration parsing error\n\
              wg0\t{key}k=\toff\n\
              Name or service not known: `vpn.invalid:1'. Trying again in 1.00 seconds...\n\
              Name or service not known: `vpn.invalid:1'. Trying again in 1.20 seconds...\n\
@@ -295,5 +348,36 @@ mod tests {
         assert_eq!(long.chars().count(), 201);
         assert!(!long.contains('\u{1b}'));
         assert_eq!(summarize("\n[#] sleep 1\n"), "");
+        assert_eq!(
+            summarize("reason\nTerminated\n[#] ip link delete dev a\nCannot find device \"a\"\n"),
+            "reason"
+        );
+        assert_eq!(
+            summarize(
+                "[#] resolvconf -a b -m 0 -x\n/usr/bin/wg-quick: line 32: resolvconf: command not found\n"
+            ),
+            "tunnels with a DNS setting need the program resolvconf; install systemd-resolvconf or openresolv"
+        );
+    }
+
+    #[test]
+    fn names_the_network_of_a_route_conflict_and_nothing_else_of_a_command() {
+        let error = "RTNETLINK answers: File exists";
+        let after = |command: &str| summarize(&format!("[#] {command}\n{error}\n[#] ip link delete dev b\n"));
+        assert_eq!(
+            after("ip -6 route add fd00::/64 dev b table 7"),
+            "another connection already has a route to fd00::/64; disconnect it or change the allowed IPs"
+        );
+        assert_eq!(after("ip -4 route add secret dev b"), error);
+        assert_eq!(after("ip -4 address add 10.0.0.1/24 dev b"), error);
+    }
+
+    #[test]
+    fn knows_when_wg_quick_misses_one_of_its_routing_rules() {
+        let error = "RTNETLINK answers: No such file or directory";
+        let after = |command: &str| summarize(&format!("[#] {command}\n{error}\n"));
+        assert_eq!(after("ip -4 rule delete table 51820"), RULE_GONE);
+        assert_eq!(after("ip -6 rule delete table main suppress_prefixlength 0"), RULE_GONE);
+        assert_eq!(after("ip rule delete pref 100"), error);
     }
 }

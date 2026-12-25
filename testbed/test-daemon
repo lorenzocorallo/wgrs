@@ -418,6 +418,10 @@ wait
 has 'the other one gives up' "no connection within 25 seconds: *: \`vpn.example.com:1'*" "$(cat "$work/lost1")"
 yes 'after 25 seconds' test $((SECONDS - start)) -ge 25 -a $((SECONDS - start)) -lt 32
 no 'no interface is left' up lost1
+systemctl start --no-block wg-quick@lost1
+until_true sh -c 'journalctl -q _SYSTEMD_INVOCATION_ID=$(systemctl show -P InvocationID wg-quick@lost1) | grep "Trying again"'
+systemctl stop wg-quick@lost1
+has 'a start that is stopped still says what it waited for' "*: \`vpn.example.com:1'" "$(failure lost1)"
 connect lost1 >"$work/lost1" &
 until_true up lost1
 is 'deleting a connecting tunnel' '[["lost1",""]]' "$(call tester DeleteTunnels as 1 lost1)"

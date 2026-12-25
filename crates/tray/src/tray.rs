@@ -271,12 +271,8 @@ impl ksni::Tray for Tray {
         "wgrs".into()
     }
 
-    /// Not installed by wgrs: the names let icon themes replace the pixmaps. They must not start with
-    /// the app id, because hosts that shorten unknown names at dashes would show the app icon.
-    fn icon_name(&self) -> String {
-        if self.connected().is_empty() { "wgrs-disconnected" } else { "wgrs-connected" }.into()
-    }
-
+    /// There is no `icon_name`: hosts like the AppIndicator extension of GNOME use the pixmaps only
+    /// without one, and show dots for a name that no theme has.
     fn icon_pixmap(&self) -> Vec<Icon> {
         let icons = if self.connected().is_empty() { DISCONNECTED } else { CONNECTED };
         icons.iter().map(|&(size, data)| Icon { width: size, height: size, data: data.to_vec() }).collect()

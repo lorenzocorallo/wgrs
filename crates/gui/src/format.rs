@@ -59,6 +59,14 @@ pub fn names(names: &[SharedString]) -> String {
     }
 }
 
+/// Of a message that is in full somewhere else, so that it does not cover the page.
+pub fn beginning(message: &str) -> String {
+    match message.char_indices().nth(160) {
+        Some((end, _)) => format!("{}…", message[..end].trim_end()),
+        None => message.into(),
+    }
+}
+
 /// Messages of the daemon, the parser and `wg` are fragments, with names in `this` or `that' style, and
 /// those of the system end with a number that helps nobody.
 pub fn sentence(message: &str) -> String {

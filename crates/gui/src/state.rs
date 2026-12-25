@@ -525,9 +525,14 @@ impl Store {
 }
 
 fn failed_notice(doing: &str, failed: &[(SharedString, SharedString)], total: usize) -> Option<Notice> {
+    // Only these failures are remembered, see `Store::failures`.
+    let is_remembered = doing == "connect";
     let (title, text) = match failed {
         [] => return None,
-        [(name, error)] => (format!("Could not {doing} {name}"), error.clone()),
+        [(name, error)] => {
+            let text = if is_remembered { format::beginning(error).into() } else { error.clone() };
+            (format!("Could not {doing} {name}"), text)
+        }
         _ => {
             let names: Vec<_> = failed.iter().take(5).map(|(name, _)| name.as_str()).collect();
             let more = if failed.len() > names.len() { ", …" } else { "" };
@@ -535,8 +540,7 @@ fn failed_notice(doing: &str, failed: &[(SharedString, SharedString)], total: us
             (title, format!("{}{more}", names.join(", ")).into())
         }
     };
-    // Only these failures are remembered, see `Store::failures`.
-    let failed = failed.iter().filter(|_| doing == "connect");
+    let failed = failed.iter().filter(|_| is_remembered);
     let about = failed.map(|(name, _)| name.clone()).collect();
     Some(Notice { title: title.into(), text, about, quiet: false })
 }

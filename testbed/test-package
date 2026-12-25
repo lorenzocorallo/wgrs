@@ -142,7 +142,9 @@ yes 'up during a command' as tester wgrs up other
 wait $first
 yes 'keeps it connected' up other
 yes 'until it is disconnected' as tester wgrs down other
-printf '[Interface]\nPrivateKey = %s\nAddress = 10.97.0.1/24\nPostUp = sleep 2\n' "$key" >/etc/wireguard/slow.conf
+# Without `sleep`, because AppArmor on Ubuntu only lets it run `ip`, `iptables` and `nft`. That counts for containers, too.
+wait='SECONDS=0; while ((SECONDS < 3)); do :; done'
+printf '[Interface]\nPrivateKey = %s\nAddress = 10.97.0.1/24\nPostUp = %s\n' "$key" "$wait" >/etc/wireguard/slow.conf
 as tester busctl -q --allow-interactive-authorization=no call $service /io/github/lorenzocorallo/Wgrs1 $service \
   SetActive asb 1 slow true & first=$!
 until_true up slow

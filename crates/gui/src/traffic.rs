@@ -67,7 +67,10 @@ impl Traffic {
         while past.get(1).is_some_and(|(then, _)| at.duration_since(*then) > PAST) {
             past.pop_front();
         }
-        past.push_back((at, rate));
+        // The line begins at the edge, not where the first reading had nothing to compare with.
+        if rate.is_some() || !past.is_empty() {
+            past.push_back((at, rate));
+        }
         let highest = past.iter().filter_map(|(_, rate)| *rate);
         let highest = highest.map(|rate| rate.received.max(rate.sent)).fold(CALM, f64::max);
         let peers = stats.peers.into_iter().map(|peer| (peer.public_key.clone(), peer)).collect();

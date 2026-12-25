@@ -432,6 +432,8 @@ impl Details {
     fn actions(&self, only: &Shown, cx: &mut Context<Self>) -> [AnyElement; 3] {
         let name = only.tunnel.name.clone();
         let phase = only.phase;
+        // Then the next step is to repair it, although wg-quick may be of another opinion.
+        let is_broken = !only.tunnel.info.problem.is_empty();
         let store = self.store.clone();
         let connect = Button::new("connect")
             .track_focus(&self.focus)
@@ -442,14 +444,14 @@ impl Details {
                 _ if phase.is_on() => "Disconnect",
                 _ => "Connect",
             })
-            .when(!phase.is_on(), |button| button.primary())
+            .when(!phase.is_on() && !is_broken, |button| button.primary())
             .disabled(matches!(phase, Phase::Disconnecting | Phase::Deleting))
             .on_click(move |_, _, cx| {
                 store.update(cx, |store, cx| store.set_active([name.clone()], !phase.is_on(), cx))
             });
         let busy = self.opening || phase == Phase::Deleting;
         let edit = Button::new("edit")
-            .ghost()
+            .map(|button| if is_broken { button.primary() } else { button.ghost() })
             .label(if self.opening { "Opening…" } else { "Edit" })
             .disabled(busy)
             .tooltip_with_action("Edit the config", &EditTunnel, None)
@@ -482,16 +484,10 @@ impl Details {
         div().px(margin(window)).w_full().child(item).into_any_element()
     }
 
-    fn banners(&self, only: &Shown, cx: &mut Context<Self>) -> Vec<Div> {
-        let info = &only.tunnel.info;
-        let problem = (!info.problem.is_empty()).then(|| {
-            let edit = Button::new("fix")
-                .small()
-                .label("Edit")
-                .disabled(self.opening)
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(DetailsEvent::Edit)));
-            banner(Tone::Warning, format::sentence(&info.problem), Some(edit.into_any_element()), cx)
-        });
+    fn banners(&self, only: &Shown, cx: &App) -> Vec<Div> {
+        let problem = &only.tunnel.info.problem;
+        let problem =
+            (!problem.is_empty()).then(|| banner(Tone::Warning, format::sentence(problem), None, cx));
         let changes = only.needs_reconnect.then(|| {
             let (store, name) = (self.store.clone(), only.tunnel.name.clone());
             let reconnect = Button::new("reconnect")
@@ -842,6 +838,7 @@ impl Details {
             .min_h_0()
             .w_full()
             .max_w(MAX_WIDTH + margin * 2.)
+            .mx_auto()
             .relative()
             .child(rows.track_scroll(&self.several_scroll).size_full())
             .vertical_scrollbar(&self.several_scroll)

@@ -381,19 +381,28 @@ impl TunnelList {
                 .child(div().truncate().child(format!("{count} connected")))
                 .when(hidden > 0, |text| text.child(format!("and {hidden} hidden"))),
         };
+        // Quieter than the names above.
+        let color = cx.theme().sidebar_foreground;
         footer
             .child(text.flex_1().min_w_0())
             .when(any_on, |footer| {
-                footer.child(Button::new("disconnect-all").ghost().small().label("Disconnect all").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |store, cx| store.set_active(store.switched_on(), false, cx));
-                    }),
-                ))
+                footer.child(
+                    Button::new("disconnect-all")
+                        .ghost()
+                        .small()
+                        .text_color(color)
+                        .label("Disconnect all")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store
+                                .update(cx, |store, cx| store.set_active(store.switched_on(), false, cx));
+                        })),
+                )
             })
             .child(
                 Button::new("shortcuts")
                     .ghost()
                     .small()
+                    .text_color(color)
                     .icon(gpui_kit::assets::IconName::Keyboard)
                     .accessibility_label("Keyboard shortcuts")
                     .tooltip_with_action("Keyboard shortcuts", &ShowShortcuts, None)
@@ -403,6 +412,7 @@ impl TunnelList {
                 Button::new("settings")
                     .ghost()
                     .small()
+                    .text_color(color)
                     .icon(IconName::Settings)
                     .accessibility_label("Settings")
                     .tooltip_with_action("Settings", &OpenSettings, None)

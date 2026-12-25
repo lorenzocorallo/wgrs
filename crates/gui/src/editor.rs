@@ -698,16 +698,12 @@ impl Editor {
             let text = format!("and {} more", count - PROBLEMS_SHOWN);
             div().px_2().text_sm().text_color(cx.theme().muted_foreground).child(text)
         });
-        Some(
-            div()
-                .id("problems")
-                .flex_none()
-                .max_h(px(132.))
-                .overflow_y_scroll()
-                .children(rows)
-                .children(more)
-                .into_any_element(),
-        )
+        let list = div().id("problems").max_h(px(132.)).overflow_y_scroll().children(rows).children(more);
+        // Only the first ones are visible without scrolling.
+        let title = (count > 1).then(|| {
+            div().px_2().text_sm().text_color(cx.theme().muted_foreground).child(format!("{count} problems"))
+        });
+        Some(v_flex().flex_none().gap_1().children(title).child(list).into_any_element())
     }
 
     fn problem(&self, index: usize, line_width: Pixels, cx: &mut Context<Self>) -> AnyElement {

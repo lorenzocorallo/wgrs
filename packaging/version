@@ -1,0 +1,6 @@
+#!/bin/sh
+# Prints the version of this checkout: the next release, the number of commits, and the commit.
+set -eu
+cd "$(dirname "$0")/.."
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+echo "$version.r$(git rev-list --count HEAD).g$(git rev-parse --short=7 HEAD)"

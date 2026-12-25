@@ -38,10 +38,7 @@ source=("wgrs::${WGRS_SOURCE:-git+$url.git}")
 sha256sums=(SKIP)
 
 pkgver() {
-  cd wgrs
-  local version
-  version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-  printf '%s.r%s.g%s' "$version" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+  wgrs/packaging/version
 }
 
 prepare() {
@@ -51,7 +48,7 @@ prepare() {
 
 build() {
   cd wgrs
-  export CARGO_TARGET_DIR=target
+  export CARGO_TARGET_DIR=target WGRS_VERSION=$pkgver
   cargo build --frozen --release --workspace
 }
 
@@ -63,5 +60,5 @@ check() {
 
 package() {
   cd wgrs
-  CARGO_TARGET_DIR=target DESTDIR=$pkgdir packaging/install.sh
+  WGRS_DISTRO=arch CARGO_TARGET_DIR=target DESTDIR=$pkgdir packaging/install.sh
 }

@@ -19,6 +19,16 @@ target=${CARGO_TARGET_DIR:+$(realpath -m -- "$CARGO_TARGET_DIR")}
 target=${target:-target}/release
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+# A package is built somewhere else, so it says for whom: WGRS_DISTRO=arch, debian or fedora.
+distro=${WGRS_DISTRO:-$(. /etc/os-release && echo "$ID ${ID_LIKE:-}")}
+# SELinux gives a service its own domain if it is in /usr/libexec, but not in /usr/lib. Arch has no
+# /usr/libexec. The group is the one that polkit asks for a password, and gets some rights without one.
+libexec=/usr/libexec admins=wheel
+case $distro in
+  *arch*) libexec=/usr/lib ;;
+  *debian* | *ubuntu*) admins=sudo ;;
+esac
+
 id=io.github.lorenzocorallo
 units=/usr/lib/systemd
 icons=/usr/share/icons/hicolor
@@ -26,7 +36,7 @@ icons=/usr/share/icons/hicolor
 files=(
   755 "$target/wgrs"      /usr/bin/wgrs
   755 "$target/wgrs-tray" /usr/bin/wgrs-tray
-  755 "$target/wgrsd"     /usr/lib/wgrs/wgrsd
+  755 "$target/wgrsd"     "$libexec/wgrs/wgrsd"
 
   644 packaging/system/wgrsd.service       "$units/system/wgrsd.service"
   644 "packaging/system/$id.Wgrs1.service" "/usr/share/dbus-1/system-services/$id.Wgrs1.service"
@@ -48,6 +58,8 @@ case ${1:-} in
     for ((i = 0; i < ${#files[@]}; i += 3)); do
       install -Dm"${files[i]}" -- "${files[i + 1]}" "$root${files[i + 2]}"
     done
+    sed -i "s|/usr/lib/wgrs/|$libexec/wgrs/|" -- "$root$units/system/wgrsd.service"
+    sed -i "s|\"wheel\"|\"$admins\"|" -- "$root/usr/share/polkit-1/rules.d/$id.wgrs.rules"
     install -dm755 -- "$root$wants"
     ln -sfn ../wgrs-tray.service "$root$wants/wgrs-tray.service"
     ;;
@@ -56,7 +68,7 @@ case ${1:-} in
       rm -f -- "$root${files[i + 2]}"
     done
     rm -f -- "$root$wants/wgrs-tray.service"
-    for directory in /usr/lib/wgrs /usr/share/licenses/wgrs "$wants"; do
+    for directory in "$libexec/wgrs" /usr/share/licenses/wgrs "$wants"; do
       # Other packages may use the last one too.
       rmdir -- "$root$directory" 2>/dev/null || true
     done

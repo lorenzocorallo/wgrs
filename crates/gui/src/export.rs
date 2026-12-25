@@ -5,7 +5,7 @@ use crate::{
     format,
     import::count,
     page::{self, NO_DIALOG, PageEvent, column, footer, page},
-    state::Store,
+    state::{Store, Tunnel},
     widgets::{Tone, banner},
 };
 use gpui_kit::{
@@ -23,8 +23,9 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use std::{env, mem, path::PathBuf};
+use std::{env, mem, path::PathBuf, rc::Rc};
 use wgrs_backup::Entry;
+use wgrs_common::dbus::TunnelInfo;
 use wgrs_core::TunnelName;
 use zeroize::Zeroizing;
 
@@ -40,7 +41,11 @@ enum Stage {
 
 pub struct Exporter {
     store: Entity<Store>,
+    /// Save every tunnel there is, and not only `names`.
+    everything: bool,
     names: Vec<SharedString>,
+    /// The files that the service cannot read. A backup of everything does without them.
+    left_out: Vec<SharedString>,
     title: SharedString,
     stage: Stage,
     passphrase: Entity<InputState>,
@@ -69,20 +74,13 @@ impl Exporter {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (names, title) = match names {
+        let everything = names.is_none();
+        let (names, left_out, title) = match names {
             Some(names) => {
                 let title = format!("Export {}", count(&names));
-                (names, title)
+                (names, Vec::new(), title)
             }
-            None => {
-                let store = store.read(cx);
-                let all: Vec<_> = store.all().iter().map(|tunnel| tunnel.name.clone()).collect();
-                let title = match all.len() - store.tunnels().len() {
-                    0 => format!("Back up {}", count(&all)),
-                    hidden => format!("Back up {}, with {hidden} hidden", count(&all)),
-                };
-                (all, title)
-            }
+            None => all(store.read(cx)),
         };
         let field = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).masked(true))
@@ -106,7 +104,9 @@ impl Exporter {
         let subscriptions = [&passphrase, &repeated, &path].map(|input| on_input(input, window, cx));
         Self {
             store,
+            everything,
             names,
+            left_out,
             title: title.into(),
             stage: Stage::Asking,
             passphrase,
@@ -220,15 +220,23 @@ impl Exporter {
     /// Without a file dialog nobody has asked yet whether a file may be replaced, so a `typed` path
     /// has to be new.
     fn export(&mut self, path: PathBuf, typed: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let names: Vec<_> = self.names.iter().map(|name| name.to_string()).collect();
-        let reading =
-            self.store.read(cx).backend.call(cx, async move |manager| manager.read_configs(&names).await);
+        let everything = self.everything;
+        let mut names: Vec<_> = self.names.iter().map(|name| name.to_string()).collect();
+        let reading = self.store.read(cx).backend.call(cx, async move |manager| {
+            let mut tunnels = None;
+            if everything {
+                // The list in the window can be older than the last change to the files.
+                let list = tunnels.insert(manager.list_tunnels().await?);
+                names = list.iter().filter(|info| is_readable(info)).map(|info| info.name.clone()).collect();
+            }
+            Ok((manager.read_configs(&names).await?, tunnels))
+        });
         self.stage = Stage::Reading;
         self.error = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = match reading.await {
-                Ok(configs) => {
+                Ok((configs, tunnels)) => {
                     let mut entries = Vec::with_capacity(configs.len());
                     let mut invalid = None;
                     for mut named in configs {
@@ -241,6 +249,11 @@ impl Exporter {
                     let Ok(writing) = this.update(cx, |this, cx| {
                         let passphrase = this.passphrase.read(cx).value();
                         let passphrase = (!this.open).then(|| Zeroizing::new(passphrase.to_string()));
+                        if let Some(tunnels) = tunnels {
+                            this.store.update(cx, |store, cx| store.replace(tunnels, cx));
+                            let (names, left_out, title) = all(this.store.read(cx));
+                            (this.names, this.left_out, this.title) = (names, left_out, title.into());
+                        }
                         this.stage = Stage::Writing;
                         cx.notify();
                         let path = path.clone();
@@ -291,6 +304,8 @@ impl Exporter {
             Err(error) => {
                 // Stay open even if the user wanted to quit: there is no file.
                 self.quit = false;
+                // The tunnel may be gone.
+                self.store.update(cx, |store, cx| store.refresh(cx));
                 self.stage = if typed { Stage::Typing } else { Stage::Asking };
                 self.error = Some(error.into());
             }
@@ -371,7 +386,16 @@ impl Exporter {
             let action = self.by_hand(cx).outline().small().into_any_element();
             banner(Tone::Neutral, "Nothing was saved yet.", Some(action), cx)
         });
-        column().py_6().child(content.children(error).children(no_path))
+        let left_out = (!self.left_out.is_empty()).then(|| {
+            let text = match &self.left_out[..] {
+                [only] => format!("{only} cannot be read and is not part of the backup."),
+                several => {
+                    format!("These cannot be read and are not part of the backup: {}.", several.join(", "))
+                }
+            };
+            banner(Tone::Warning, text, None, cx)
+        });
+        column().py_6().child(content.children(left_out).children(error).children(no_path))
     }
 
     fn by_hand(&self, cx: &mut Context<Self>) -> Button {
@@ -408,6 +432,24 @@ impl Exporter {
                     .on_click(cx.listener(|this, _, window, cx| this.go_on(window, cx))),
             )
     }
+}
+
+fn is_readable(tunnel: &TunnelInfo) -> bool {
+    !tunnel.etag.is_empty()
+}
+
+/// What a backup of everything contains, what it has to leave out, and its title.
+fn all(store: &Store) -> (Vec<SharedString>, Vec<SharedString>, String) {
+    let (readable, others): (Vec<_>, Vec<_>) =
+        store.all().iter().partition(|tunnel| is_readable(&tunnel.info));
+    let hidden = readable.iter().filter(|tunnel| store.get(&tunnel.name).is_none()).count();
+    let names = |tunnels: Vec<&Rc<Tunnel>>| tunnels.iter().map(|tunnel| tunnel.name.clone()).collect();
+    let [readable, others]: [Vec<_>; 2] = [readable, others].map(names);
+    let title = match hidden {
+        0 => format!("Back up {}", count(&readable)),
+        hidden => format!("Back up {}, with {hidden} hidden", count(&readable)),
+    };
+    (readable, others, title)
 }
 
 impl Render for Exporter {

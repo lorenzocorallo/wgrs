@@ -293,10 +293,8 @@ impl ksni::Tray for Tray {
 
     fn menu_about_to_show(&mut self) {
         self.arrange();
-        // The config of a stranger may have been added by hand since.
-        if self.problem.is_some() || !self.strangers.is_disjoint(&self.active) {
-            self.request_refresh();
-        }
+        // Nobody reports a config that was added or removed by hand.
+        self.request_refresh();
     }
 
     fn watcher_offline(&self, _reason: OfflineReason) -> bool {

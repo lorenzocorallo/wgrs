@@ -23,8 +23,8 @@ use crate::{
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Context, Div, DragMoveEvent, Entity, EntityId, EventEmitter,
     ExternalPaths, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, Keystroke,
-    ParentElement as _, PathPromptOptions, PlatformInput, Render, SharedString, StyleRefinement, Styled as _,
-    Subscription, Task, Window,
+    ParentElement as _, PathPromptOptions, PlatformInput, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window,
     base::Root,
     component::{
         ActiveTheme as _, Disableable as _, Icon, IconName, StyledExt as _, WindowExt as _,
@@ -33,9 +33,10 @@ use gpui_kit::{
         h_flex,
         kbd::Kbd,
         notification::Notification,
+        scroll::ScrollableElement as _,
         v_flex,
     },
-    div,
+    div, point,
     prelude::FluentBuilder as _,
     px,
 };
@@ -771,6 +772,9 @@ impl Shell {
 
     fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let answered = self.answered(cx);
+        let scroll = ScrollHandle::new();
+        // Gets the focus first, so that the keyboard can scroll in a small window.
+        let focus = cx.focus_handle().tab_stop(true);
         window.open_dialog(cx, move |dialog, window, cx| {
             let answered = answered.clone();
             let is_wide = !is_narrow(window);
@@ -797,6 +801,31 @@ impl Shell {
                     .child(v_flex().flex_1().min_w_0().gap_5().child(tunnels).child(app)),
                 false => v_flex().gap_5().child(list).child(tunnels).child(app),
             };
+            let area = div()
+                .id("shortcuts")
+                .track_focus(&focus)
+                // What the dialog needs around it. With more, the dialog would scroll instead.
+                .max_h(frame::content_size(window).height - px(120.))
+                .overflow_y_scroll()
+                .track_scroll(&scroll)
+                .on_key_down({
+                    let scroll = scroll.clone();
+                    move |event, window, _| {
+                        let page = scroll.bounds().size.height;
+                        let distance = match event.keystroke.key.as_str() {
+                            "up" => px(-60.),
+                            "down" => px(60.),
+                            "pageup" => -page,
+                            "pagedown" => page,
+                            _ => return,
+                        };
+                        let offset = scroll.offset();
+                        let y = (offset.y - distance).clamp(-scroll.max_offset().y, px(0.));
+                        scroll.set_offset(point(offset.x, y));
+                        window.refresh();
+                    }
+                })
+                .child(content.px_4().pt_2().pb_2());
             dialog
                 .entrance(DialogEntrance::FadeSlide)
                 .centered()
@@ -804,7 +833,8 @@ impl Shell {
                 .title("Keyboard shortcuts")
                 .w(if is_wide { px(600.) } else { px(360.) })
                 .on_close(move |_, window, cx| answered(window, cx))
-                .child(content.pt_2().pb_2())
+                // The scrollbar goes next to the text, not over it.
+                .child(div().relative().mx(px(-16.)).child(area).vertical_scrollbar(&scroll))
         });
     }
 

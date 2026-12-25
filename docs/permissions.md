@@ -35,7 +35,7 @@ before they change tunnels:
 
 ```js
 // /etc/polkit-1/rules.d/40-wgrs.rules
-polkit.addRule((action) => {
-  if (action.id === "io.github.lorenzocorallo.wgrs.manage") return polkit.Result.AUTH_ADMIN_KEEP;
+polkit.addRule(function (action) {
+  if (action.id == "io.github.lorenzocorallo.wgrs.manage") return polkit.Result.AUTH_ADMIN_KEEP;
 });
 ```

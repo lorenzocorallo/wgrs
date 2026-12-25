@@ -20,12 +20,12 @@ use crate::{
     widgets::{LIST_WIDTH, is_narrow, message_page, revive},
 };
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Context, Entity, EntityId, EventEmitter, ExternalPaths,
+    AnyElement, AnyView, App, AppContext as _, Context, Div, Entity, EntityId, EventEmitter, ExternalPaths,
     FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _,
     PathPromptOptions, Render, SharedString, StyleRefinement, Styled as _, Subscription, Task, Window,
     base::Root,
     component::{
-        ActiveTheme as _, Disableable as _, IconName, WindowExt as _,
+        ActiveTheme as _, Disableable as _, IconName, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariant, ButtonVariants as _},
         h_flex,
         kbd::Kbd,
@@ -996,6 +996,23 @@ fn has_dialog(window: &mut Window, cx: &mut App) -> bool {
     window.root::<Root>().flatten().is_some() && window.has_active_dialog(cx)
 }
 
+/// Covers the window while files are dragged over it.
+fn drop_hint(cx: &App) -> Div {
+    let theme = cx.theme();
+    h_flex()
+        .absolute()
+        .inset_0()
+        .justify_center()
+        .border_2()
+        .border_color(theme.primary)
+        .bg(theme.background.opacity(0.85))
+        .text_base()
+        .font_semibold()
+        .child("Drop the files to import them")
+        .invisible()
+        .drag_over::<ExternalPaths>(|hint, _, _, _| hint.visible())
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let narrow = is_narrow(window);
@@ -1020,14 +1037,14 @@ impl Render for Shell {
                 this.ask(Question::Shortcuts, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ImportFiles, window, cx| this.import(Vec::new(), window, cx)))
-            .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+            .relative()
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 this.import(files.paths().to_vec(), window, cx);
             }));
         // What is below a page must not react to the keyboard.
         if let Some((page, _)) = self.pages.last() {
             self.keep_reachable(cx);
-            return shell.child(page.view().cached(full));
+            return shell.child(page.view().cached(full)).child(drop_hint(cx));
         }
         shell
             .on_action(cx.listener(|this, _: &NewTunnel, window, cx| this.new_tunnel(window, cx)))
@@ -1073,5 +1090,6 @@ impl Render for Shell {
                         .child(div().flex_1().min_w_0().h_full().child(content))
                 }
             })
+            .child(drop_hint(cx))
     }
 }

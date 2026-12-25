@@ -11,8 +11,8 @@ use crate::{
     theme::live,
     traffic::{Traffic, chart},
     widgets::{
-        Copy, Switch, Tone, banner, content_width, heading, is_narrow, mono, panel, phase_color, status_dot,
-        tabular,
+        Copy, Switch, Tone, banner, content_width, heading, is_narrow, margin, mono, panel, phase_color,
+        status_dot, tabular,
     },
 };
 use futures::{
@@ -884,11 +884,6 @@ impl Details {
             .child(rows.track_scroll(&self.several_scroll).size_full())
             .vertical_scrollbar(&self.several_scroll)
     }
-}
-
-/// Between the content and the edges of its pane.
-fn margin(window: &Window) -> Pixels {
-    if is_narrow(window) { px(16.) } else { px(24.) }
 }
 
 /// The same place in every line, so that a column of them can be read downwards.

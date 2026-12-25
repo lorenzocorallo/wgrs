@@ -811,10 +811,6 @@ impl Shell {
             PageEvent::Close => self.close_page(window, cx),
             PageEvent::Quit => self.quit(window, cx),
             PageEvent::Import => self.import(Vec::new(), window, cx),
-            PageEvent::RunSetup => {
-                self.pages.clear();
-                self.open_setup(window, cx);
-            }
             PageEvent::Imported { names, refused, done } => {
                 // Whoever imports a tunnel wants to see it.
                 self.unhide(names, cx);
@@ -916,13 +912,9 @@ impl Shell {
 
     fn start_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.preferences.read(cx).get().setup_done {
-            self.open_setup(window, cx);
+            let setup = cx.new(|cx| Setup::new(self.store.clone(), self.preferences.clone(), cx));
+            self.open_page(&setup, Page::Setup(setup.clone()), window, cx);
         }
-    }
-
-    fn open_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let setup = cx.new(|cx| Setup::new(self.store.clone(), self.preferences.clone(), cx));
-        self.open_page(&setup, Page::Setup(setup.clone()), window, cx);
     }
 
     /// To be called for tunnels that the user just stored.

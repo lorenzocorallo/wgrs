@@ -4,26 +4,30 @@ use crate::{
     backend::Failure,
     format,
     import::count,
-    page::{self, NO_DIALOG, PageEvent, column, footer, page},
+    page::{self, NO_DIALOG, PageEvent, field, form},
     state::{Store, Tunnel},
-    widgets::{Tone, banner},
+    widgets::{Copy, Tone, banner, mono, panel, segmented},
 };
 use gpui_kit::{
-    AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
+    App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement, ParentElement as _,
+    Render, ScrollHandle, SharedString, Styled as _, Subscription, Window,
+    assets::IconName,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
-        checkbox::Checkbox,
+        h_flex,
         input::{Input, InputEvent, InputState},
-        scroll::ScrollableElement as _,
         v_flex,
     },
     div,
     prelude::FluentBuilder as _,
     px,
 };
-use std::{env, mem, path::PathBuf, rc::Rc};
+use std::{
+    env, mem,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 use wgrs_backup::Entry;
 use wgrs_common::dbus::TunnelInfo;
 use wgrs_core::TunnelName;
@@ -39,6 +43,15 @@ enum Stage {
     Saved(PathBuf),
 }
 
+/// What an error is about.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Passphrase,
+    Repeated,
+    Path,
+    Everything,
+}
+
 pub struct Exporter {
     store: Entity<Store>,
     /// Save every tunnel there is, and not only `names`.
@@ -48,7 +61,8 @@ pub struct Exporter {
     left_out: Vec<SharedString>,
     /// Those of `names` that an import will refuse.
     with_problem: Vec<SharedString>,
-    title: SharedString,
+    /// How many of `names` the user does not see in the list.
+    hidden: usize,
     stage: Stage,
     passphrase: Entity<InputState>,
     repeated: Entity<InputState>,
@@ -59,10 +73,11 @@ pub struct Exporter {
     /// The dialog closed without a path. Either the user cancelled it or it could not open, which
     /// looks the same.
     no_path: bool,
-    error: Option<SharedString>,
+    error: Option<(Place, SharedString)>,
     /// The user wanted to quit while the file was being written.
     quit: bool,
     confirm: FocusHandle,
+    scroll: ScrollHandle,
     _subscriptions: [Subscription; 3],
 }
 
@@ -77,19 +92,15 @@ impl Exporter {
         cx: &mut Context<Self>,
     ) -> Self {
         let everything = names.is_none();
-        let (names, left_out, title) = match names {
-            Some(names) => {
-                let title = format!("Export {}", count(&names));
-                (names, Vec::new(), title)
-            }
+        let (names, left_out, hidden) = match names {
+            Some(names) => (names, Vec::new(), 0),
             None => all(store.read(cx)),
         };
         let with_problem = with_problem(&names, store.read(cx));
-        let field = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
-            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).masked(true))
+        let secret = |window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| InputState::new(window, cx).masked(true))
         };
-        let passphrase = field("Passphrase", window, cx);
-        let repeated = field("Repeat the passphrase", window, cx);
+        let [passphrase, repeated] = [secret(window, cx), secret(window, cx)];
         let path = cx.new(|cx| InputState::new(window, cx));
         let on_input = |input: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>| {
             cx.subscribe_in(input, window, |this, input, event: &InputEvent, window, cx| match event {
@@ -111,7 +122,7 @@ impl Exporter {
             names,
             left_out,
             with_problem,
-            title: title.into(),
+            hidden,
             stage: Stage::Asking,
             passphrase,
             repeated,
@@ -122,6 +133,7 @@ impl Exporter {
             error: None,
             quit: false,
             confirm: cx.focus_handle().tab_stop(true),
+            scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -170,15 +182,16 @@ impl Exporter {
         let passphrase = self.passphrase.read(cx).value();
         if !self.open {
             let error = if passphrase.is_empty() {
-                Some("Enter a passphrase, or choose to save without one.")
+                Some((Place::Passphrase, "Enter a passphrase.", &self.passphrase))
             } else if passphrase != self.repeated.read(cx).value() {
-                Some("The passphrases are not the same.")
+                Some((Place::Repeated, "This is not the same passphrase.", &self.repeated))
             } else {
                 None
             };
-            if let Some(error) = error {
-                self.error = Some(error.into());
-                let input = if passphrase.is_empty() { &self.passphrase } else { &self.repeated };
+            if let Some((place, error, input)) = error {
+                self.error = Some((place, error.into()));
+                // The fields are the end of the form. In a small window they can be out of sight.
+                self.scroll.scroll_to_bottom();
                 input.update(cx, |input, cx| input.focus(window, cx));
                 cx.notify();
                 return;
@@ -255,9 +268,8 @@ impl Exporter {
                         let passphrase = (!this.open).then(|| Zeroizing::new(passphrase.to_string()));
                         if let Some(tunnels) = tunnels {
                             this.store.update(cx, |store, cx| store.replace(tunnels, cx));
-                            let (names, left_out, title) = all(this.store.read(cx));
-                            this.with_problem = with_problem(&names, this.store.read(cx));
-                            (this.names, this.left_out, this.title) = (names, left_out, title.into());
+                            (this.names, this.left_out, this.hidden) = all(this.store.read(cx));
+                            this.with_problem = with_problem(&this.names, this.store.read(cx));
                         }
                         this.stage = Stage::Writing;
                         cx.notify();
@@ -277,10 +289,13 @@ impl Exporter {
                     }) else {
                         return;
                     };
-                    writing.await.map_err(|error| format::sentence(&error))
+                    let place = if typed { Place::Path } else { Place::Everything };
+                    writing.await.map_err(|error| (place, format::sentence(&error)))
                 }
-                Err(Failure::NotAuthorized(reason)) => Err(format!("{reason}. Nothing was exported.")),
-                Err(failure) => Err(failure.message()),
+                Err(Failure::NotAuthorized(reason)) => {
+                    Err((Place::Everything, format!("{reason}. Nothing was exported.")))
+                }
+                Err(failure) => Err((Place::Everything, failure.message())),
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.exported(result.map(|()| path), typed, window, cx);
@@ -291,7 +306,7 @@ impl Exporter {
 
     fn exported(
         &mut self,
-        result: Result<PathBuf, String>,
+        result: Result<PathBuf, (Place, String)>,
         typed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -306,91 +321,122 @@ impl Exporter {
                     cx.emit(PageEvent::Quit);
                 }
             }
-            Err(error) => {
+            Err((place, error)) => {
                 // Stay open even if the user wanted to quit: there is no file.
                 self.quit = false;
                 // The tunnel may be gone.
                 self.store.update(cx, |store, cx| store.refresh(cx));
                 self.stage = if typed { Stage::Typing } else { Stage::Asking };
-                self.error = Some(error.into());
+                self.error = Some((place, error.into()));
             }
         }
         cx.emit(PageEvent::Focus);
         cx.notify();
     }
 
+    fn error_at(&self, place: Place) -> Option<SharedString> {
+        self.error.as_ref().filter(|(at, _)| *at == place).map(|(_, error)| error.clone())
+    }
+
     fn asking(&self, cx: &mut Context<Self>) -> Div {
         let busy = !matches!(self.stage, Stage::Asking);
-        let muted = cx.theme().muted_foreground;
-        let field = |input, label: &'static str| {
-            Input::new(input).mask_toggle().disabled(busy || self.open).aria_label(label)
+        let secret = |label: &'static str, input, place| {
+            let error = self.error_at(place);
+            let input = Input::new(input)
+                .mask_toggle()
+                .disabled(busy)
+                .aria_label(label)
+                .when(error.is_some(), |input| input.border_color(cx.theme().danger));
+            field(label, input, error, cx)
         };
-        v_flex()
-            .gap_4()
-            .child(div().text_sm().text_color(muted).child(
-                "The file contains the private keys, so protect it with a passphrase. \
-                 Without the passphrase nobody can open it, not even you.",
-            ))
-            .child(
-                v_flex()
-                    .max_w(px(360.))
-                    .gap_2()
-                    .child(field(&self.passphrase, "Passphrase"))
-                    .child(field(&self.repeated, "Repeat the passphrase")),
-            )
-            .child(
-                Checkbox::new("open")
-                    .label("Save without a passphrase")
-                    .checked(self.open)
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, &open, _, cx| {
-                        this.open = open;
-                        this.error = None;
-                        cx.emit(PageEvent::Focus);
-                        cx.notify();
-                    })),
-            )
-            .child(if self.open {
-                banner(
-                    Tone::Warning,
-                    "Everybody who gets this file can use your tunnels: it contains their private keys.",
-                    None,
-                    cx,
+        let intro = match (self.names.len(), self.hidden) {
+            (1, _) => "The file contains the config with its private key.".to_owned(),
+            (_, 0) => "The file contains the configs with their private keys.".into(),
+            (_, 1) => {
+                "The file contains the configs with their private keys, also of the hidden tunnel.".into()
+            }
+            (_, hidden) => {
+                format!(
+                    "The file contains the configs with their private keys, also of {hidden} hidden tunnels."
                 )
-            } else {
-                div().text_sm().text_color(muted).child(
-                    "The WireGuard apps for phones and other systems only open files without a passphrase.",
-                )
-            })
+            }
+        };
+        let this = cx.weak_entity();
+        let choice = segmented(
+            "protection",
+            "Protection",
+            ["With a passphrase", "Without"],
+            Some(usize::from(self.open)),
+            busy,
+            move |choice, _, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.open = choice == 1;
+                    this.error = None;
+                    cx.notify();
+                });
+            },
+            cx,
+        );
+        let content = v_flex()
+            .gap_5()
+            .child(page::text(intro, cx))
+            .children(self.notes(cx))
+            .child(h_flex().child(choice));
+        if self.open {
+            let warning = "Anyone who gets this file can use your tunnels. \
+                           Choose this for the WireGuard apps, which only open files without a passphrase.";
+            return content.child(banner(Tone::Warning, warning, None, cx));
+        }
+        content
+            .child(page::text("Without the passphrase nobody can open the file, not even you.", cx))
+            .child(secret("Passphrase", &self.passphrase, Place::Passphrase))
+            .child(secret("Repeat the passphrase", &self.repeated, Place::Repeated))
+    }
+
+    /// The file, and what to remember about it.
+    fn saved(&self, path: &Path, cx: &Context<Self>) -> Div {
+        let icon = if self.open { IconName::File } else { IconName::FileLock };
+        let file = h_flex()
+            .items_start()
+            .gap_3()
+            .p_4()
+            .text_sm()
+            .line_height(px(20.))
+            .child(Icon::new(icon).size_5().flex_none().text_color(cx.theme().muted_foreground))
+            .child(Copy::new("path", path.display().to_string(), mono(page::shown_path(path), cx)));
+        let advice = if self.open {
+            "Anyone who gets this file can use your tunnels. Delete it when you do not need it any more."
+        } else {
+            "Keep the passphrase. Nobody can open the file without it."
+        };
+        v_flex().gap_5().child(panel(cx).child(file)).child(page::text(advice, cx))
     }
 
     fn content(&self, cx: &mut Context<Self>) -> Div {
         let content = match &self.stage {
-            Stage::Typing => v_flex()
-                .gap_4()
-                .when(self.no_dialog, |content| content.child(banner(Tone::Neutral, NO_DIALOG, None, cx)))
-                .child(div().text_sm().child("Save as"))
-                .child(Input::new(&self.path).aria_label("Path")),
-            Stage::Saved(path) => {
-                let saved = if self.names.len() == 1 { "was" } else { "were" };
+            Stage::Typing => {
+                let error = self.error_at(Place::Path);
+                let input = Input::new(&self.path)
+                    .aria_label("Path")
+                    .when(error.is_some(), |input| input.border_color(cx.theme().danger));
                 v_flex()
-                    .gap_2()
-                    .child(Icon::new(IconName::CircleCheck).size_8().mb_2().text_color(cx.theme().success))
-                    .child(div().font_semibold().child(format!("{} {saved} saved", count(&self.names))))
-                    .child(
-                        div()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .text_size(cx.theme().mono_font_size)
-                            .child(page::shown_path(path)),
-                    )
+                    .gap_5()
+                    .when(self.no_dialog, |content| content.child(banner(Tone::Neutral, NO_DIALOG, None, cx)))
+                    .child(field("Save as", input, error, cx))
             }
+            Stage::Saved(path) => self.saved(path, cx).children(self.notes(cx)),
             _ => self.asking(cx),
         };
-        let error = self.error.clone().map(|error| banner(Tone::Error, error, None, cx));
+        let error = self.error_at(Place::Everything).map(|error| banner(Tone::Error, error, None, cx));
         let no_path = (self.no_path && matches!(self.stage, Stage::Asking)).then(|| {
-            let action = self.by_hand(cx).outline().small().into_any_element();
+            let action = self.by_hand(cx).small().into_any_element();
             banner(Tone::Neutral, "Nothing was saved yet.", Some(action), cx)
         });
+        content.children(error).children(no_path)
+    }
+
+    /// What is not as good in the file as somebody would expect.
+    fn notes(&self, cx: &App) -> impl Iterator<Item = Div> + use<> {
         let left_out = (!self.left_out.is_empty()).then(|| {
             let text = match &self.left_out[..] {
                 [only] => format!("{only} cannot be read and is not part of the backup."),
@@ -413,9 +459,16 @@ impl Exporter {
             };
             banner(Tone::Warning, text, None, cx)
         });
-        column()
-            .py_6()
-            .child(content.children(left_out).children(with_problem).children(error).children(no_path))
+        left_out.into_iter().chain(with_problem)
+    }
+
+    fn title(&self) -> String {
+        let what = count(&self.names);
+        match self.stage {
+            Stage::Saved(_) => format!("Saved {what}"),
+            _ if self.everything => format!("Back up {what}"),
+            _ => format!("Export {what}"),
+        }
     }
 
     fn by_hand(&self, cx: &mut Context<Self>) -> Button {
@@ -434,23 +487,14 @@ impl Exporter {
             Stage::Reading | Stage::Writing => ("Saving…", true),
             Stage::Saved(_) => ("Done", false),
         };
-        div()
-            .when(!matches!(self.stage, Stage::Saved(_)), |actions| {
-                actions.child(
-                    Button::new("cancel")
-                        .label("Cancel")
-                        .disabled(self.is_writing())
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PageEvent::Close))),
-                )
-            })
-            .child(
-                Button::new("save")
-                    .primary()
-                    .track_focus(&self.confirm)
-                    .label(label)
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.go_on(window, cx))),
-            )
+        div().child(
+            Button::new("save")
+                .primary()
+                .track_focus(&self.confirm)
+                .label(label)
+                .disabled(busy)
+                .on_click(cx.listener(|this, _, window, cx| this.go_on(window, cx))),
+        )
     }
 }
 
@@ -464,23 +508,18 @@ fn with_problem(names: &[SharedString], store: &Store) -> Vec<SharedString> {
     names.iter().filter(has_problem).cloned().collect()
 }
 
-/// What a backup of everything contains, what it has to leave out, and its title.
-fn all(store: &Store) -> (Vec<SharedString>, Vec<SharedString>, String) {
+/// What a backup of everything contains, what it has to leave out, and how much of it is hidden.
+fn all(store: &Store) -> (Vec<SharedString>, Vec<SharedString>, usize) {
     let (readable, others): (Vec<_>, Vec<_>) =
         store.all().iter().partition(|tunnel| is_readable(&tunnel.info));
     let hidden = readable.iter().filter(|tunnel| store.get(&tunnel.name).is_none()).count();
     let names = |tunnels: Vec<&Rc<Tunnel>>| tunnels.iter().map(|tunnel| tunnel.name.clone()).collect();
     let [readable, others]: [Vec<_>; 2] = [readable, others].map(names);
-    let title = match hidden {
-        0 => format!("Back up {}", count(&readable)),
-        hidden => format!("Back up {}, with {hidden} hidden", count(&readable)),
-    };
-    (readable, others, title)
+    (readable, others, hidden)
 }
 
 impl Render for Exporter {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = div().id("export").size_full().overflow_y_scrollbar().child(self.content(cx));
-        page(self.title.clone(), true, content, cx).child(footer(self.actions(cx), cx))
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        form(self.title(), self.content(cx), Some(self.actions(cx)), &self.scroll, window, cx)
     }
 }

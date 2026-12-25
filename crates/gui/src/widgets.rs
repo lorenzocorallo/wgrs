@@ -2,20 +2,14 @@
 
 use crate::{frame, motion, state::Phase, theme::live};
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Div, ElementId, Entity, FontFeatures, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, Svg, Window,
-    base::{Switch as BaseSwitch, spring},
-    component::{
-        ActiveTheme as _, Icon, IconName, StyledExt as _,
-        button::{Toggle, ToggleGroup, ToggleVariants as _},
-        h_flex,
-        input::InputState,
-        v_flex,
-    },
+    AnyElement, App, Axis, ClipboardItem, Div, ElementId, Entity, FontFeatures, Hsla,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Svg, Window,
+    base::{Checkbox, CheckboxState, Radio, RadioGroup, Switch as BaseSwitch, spring},
+    component::{ActiveTheme as _, Icon, IconName, StyledExt as _, h_flex, input::InputState, v_flex},
     div,
     prelude::FluentBuilder as _,
-    px, svg,
+    px, svg, transparent_black,
 };
 use std::{
     rc::Rc,
@@ -33,6 +27,11 @@ pub fn is_narrow(window: &Window) -> bool {
 pub fn content_width(window: &Window) -> Pixels {
     let width = frame::content_size(window).width;
     if is_narrow(window) { width } else { width - LIST_WIDTH }
+}
+
+/// Between the content and the edges of its pane.
+pub fn margin(window: &Window) -> Pixels {
+    if is_narrow(window) { px(16.) } else { px(24.) }
 }
 
 /// For words about the state.
@@ -245,7 +244,7 @@ impl RenderOnce for Copy {
             .active(move |row| row.bg(active))
             .focus_visible(move |row| row.bg(hover).border_color(ring))
             .border_1()
-            .border_color(gpui_kit::transparent_black())
+            .border_color(transparent_black())
             .child(div().min_w_0().child(shown))
             .child(
                 div()
@@ -382,27 +381,107 @@ pub fn message_page(
         .children(action.map(|action| div().mt_5().child(action)))
 }
 
-/// One of a few options, side by side.
+/// Whether something is part of a choice. There can be hundreds of them, so they leave the colour of wgrs to the
+/// button that goes on. `label` is what screen readers say, and `checked` is `None` for a part of several.
+pub fn check(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    checked: Option<bool>,
+    disabled: bool,
+    on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Checkbox {
+    let theme = cx.theme();
+    let ring = theme.ring;
+    let icon = match checked {
+        Some(false) => None,
+        Some(true) => Some(IconName::Check),
+        None => Some(IconName::Minus),
+    };
+    let square =
+        h_flex().flex_none().size(px(16.)).justify_center().rounded(px(5.)).map(|square| match icon {
+            Some(icon) => {
+                square.bg(theme.foreground).child(Icon::new(icon).size(px(12.)).text_color(theme.background))
+            }
+            None => square.border(px(1.5)).border_color(theme.muted_foreground),
+        });
+    Checkbox::new(id)
+        .checked(checked == Some(true))
+        .indeterminate(checked.is_none())
+        .disabled(disabled)
+        .accessibility_label(label)
+        .flex()
+        .flex_none()
+        .items_center()
+        // The ring takes no room.
+        .m(px(-3.5))
+        .p(px(2.))
+        .rounded(px(8.))
+        .border(px(1.5))
+        .border_color(transparent_black())
+        .when(disabled, |check| check.opacity(0.5))
+        .focus_visible(move |check| check.border_color(ring))
+        .on_change(move |state, _, window, cx| on_change(state == CheckboxState::Checked, window, cx))
+        .child(square)
+}
+
+/// One of a few options, side by side. `selected` is `None` where several things differ in it. For the keyboard it
+/// is a single stop, and the arrows choose.
 pub fn segmented<const N: usize>(
     id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
     options: [&'static str; N],
     selected: Option<usize>,
+    disabled: bool,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
-) -> ToggleGroup {
-    let options = options.into_iter().enumerate();
-    ToggleGroup::new(id)
-        .segmented()
-        .single()
-        .outline()
-        .children(
-            options.map(|(index, label)| Toggle::new(index).label(label).checked(selected == Some(index))),
-        )
-        // Clicking the selected one again would clear the group, which is not an option here.
-        .on_click(move |checked, window, cx| {
-            if let Some(index) = checked.iter().position(|checked| *checked) {
-                on_select(index, window, cx);
-            }
-        })
+    cx: &App,
+) -> RadioGroup {
+    let theme = cx.theme();
+    let on_select = Rc::new(on_select);
+    let (raised, line) = match theme.is_dark() {
+        true => (theme.switch, transparent_black()),
+        false => (theme.background, theme.input),
+    };
+    let (text, quiet, ring) = (theme.foreground, theme.sidebar_foreground, theme.ring);
+    let options = options.into_iter().enumerate().map(|(index, option)| {
+        let is_selected = selected == Some(index);
+        let on_select = on_select.clone();
+        Radio::new(index)
+            .checked(is_selected)
+            .disabled(disabled)
+            .accessibility_label(option)
+            .on_change(move |_, _, window, cx| on_select(index, window, cx))
+            .flex()
+            .items_center()
+            .h(px(24.))
+            .px(px(9.))
+            .rounded(theme.radius - px(2.))
+            .border_1()
+            .border_color(if is_selected { line } else { transparent_black() })
+            .when(is_selected, |option| option.bg(raised))
+            .text_color(if is_selected { text } else { quiet })
+            .hover(move |option| option.text_color(text))
+            .focus_visible(move |option| option.border_color(ring))
+            .child(option)
+    });
+    RadioGroup::new(id)
+        .axis(Axis::Horizontal)
+        .aria_label(label)
+        .flex()
+        .flex_none()
+        .p(px(2.))
+        .rounded(theme.radius)
+        .bg(theme.muted)
+        .text_sm()
+        .line_height(px(20.))
+        .whitespace_nowrap()
+        .when(disabled, |group| group.opacity(0.5))
+        .children(options)
+}
+
+/// For a control in a row that can be clicked as a whole. A click on it is not one on the row.
+pub fn own_click(control: impl IntoElement) -> Div {
+    div().flex_none().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(control)
 }
 
 /// Inputs learn about the focus from the window they were created in, and show no caret without it.

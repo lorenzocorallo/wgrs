@@ -11,7 +11,7 @@ use gpui_kit::{
 use std::{borrow::Cow, rc::Rc, time::Duration};
 use wgrs_common::settings;
 
-icon_assets!(MoreIcons, [Keyboard]);
+icon_assets!(MoreIcons, [CircleSlash, File, FileLock, Keyboard]);
 
 /// Drawn for wgrs.
 const OWN_ICONS: [(&str, &[u8]); 2] = [

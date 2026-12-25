@@ -197,10 +197,15 @@ impl Tunnels {
         match future::or(future::or(interrupted, attempt), timeout).await {
             Attempt::Done(done) => {
                 done.map_err(error_text)?;
-                if is_active(name) {
+                let failed = self.systemd.state(unit).await.map_err(error_text)?.active == "failed";
+                if is_active(name) && !failed {
                     return Ok(());
                 }
-                Err(self.explain(unit, Some(before), "").await)
+                let error = self.explain(unit, Some(before), "").await;
+                // `wg-quick up` removes what it made before it fails, in the same way as `wg-quick down`,
+                // so it can fail at that too, and the interface stays up without its rules.
+                self.disconnect(name, turn).await?;
+                Err(error)
             }
             Attempt::Interrupted => {
                 self.disconnect(name, turn).await?;

@@ -301,9 +301,18 @@ pub fn banner(tone: Tone, text: impl IntoElement, action: Option<AnyElement>, cx
         .rounded(theme.radius)
         .bg(color.opacity(0.1))
         .child(Icon::new(icon).size_4().mt(px(2.)).flex_none().text_color(color))
-        .child(div().flex_1().min_w_0().text_sm().line_height(px(20.)).child(text))
-        // A button is higher than a line of text, and belongs to the first one.
-        .children(action.map(|action| div().flex_none().my(px(-2.)).child(action)))
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .flex_wrap()
+                .items_start()
+                .gap_2()
+                // Without this much room the action goes below.
+                .child(div().flex_1().min_w(px(150.)).text_sm().line_height(px(20.)).child(text))
+                // A button is higher than a line of text, and belongs to the first one.
+                .children(action.map(|action| div().flex_none().my(px(-2.)).child(action))),
+        )
 }
 
 /// For text that has to look like what it is. Many fonts for programmers turn `!=` or `->` into one sign.

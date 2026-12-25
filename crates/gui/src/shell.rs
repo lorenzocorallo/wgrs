@@ -373,11 +373,10 @@ impl Shell {
                     self.close_editor(cx);
                 }
                 // The tunnel is gone. In a small window the page of another one would look the same.
-                let is_gone = !by_user
-                    && self.editor.is_none()
-                    && self.details.read(cx).names() != self.list.read(cx).selected();
+                let is_gone = !by_user && self.details.read(cx).names() != self.list.read(cx).selected();
                 if is_gone && mem::take(&mut self.content_open) {
-                    let is_covered = !self.pages.is_empty() || has_dialog(window, cx);
+                    let is_covered =
+                        self.editor.is_some() || !self.pages.is_empty() || has_dialog(window, cx);
                     if is_narrow(window) && !is_covered {
                         self.focus_list(window, cx);
                     }
@@ -403,10 +402,8 @@ impl Shell {
 
     fn show_selected(&mut self, cx: &mut Context<Self>) {
         let names = self.list.read(cx).selected().to_vec();
-        if self.editor.is_none() {
-            // Only the page of a single tunnel has a way back.
-            self.content_open &= names.len() == 1;
-        }
+        // Only the page of a single tunnel has a way back.
+        self.content_open &= names.len() == 1;
         self.set_opening(None, cx);
         self.details.update(cx, |details, cx| details.show(names, cx));
         cx.notify();
@@ -638,10 +635,11 @@ impl Shell {
         }
     }
 
-    /// Goes back to the details, of `name` if given.
+    /// Goes to the details of `name`, or back to where the editor was opened.
     fn after_editor(&mut self, name: Option<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_editor(cx);
         if let Some(name) = name {
+            self.content_open = true;
             self.list.update(cx, |list, cx| list.select(Selection::only(name), window, cx));
         }
         self.show_selected(cx);
@@ -665,7 +663,6 @@ impl Shell {
             }
         });
         self.editor = Some((editor, subscription));
-        self.content_open = true;
         self.restore_focus(window, cx);
         cx.notify();
     }
@@ -1156,7 +1153,7 @@ impl Render for Shell {
             .map(|shell| {
                 if let Some(placeholder) = placeholder {
                     shell.child(placeholder)
-                } else if only_editor || (narrow && self.content_open) {
+                } else if only_editor || (narrow && (self.content_open || self.editor.is_some())) {
                     shell.child(content)
                 } else if narrow {
                     shell.child(list)

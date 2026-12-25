@@ -13,7 +13,8 @@ that commands and configs look like what they are. The families get names of the
 system with the same name would win. The mono font gets the two signs without a width that the view of commands
 uses, so that no other font decides how they look.
 
-OFL.txt has the copyright lines of both above the licence they share.
+OFL.txt has the copyright lines of both above the licence they share. Geist has two of them, because its fonts
+name another year than the OFL.txt next to them.
 """
 
 import io

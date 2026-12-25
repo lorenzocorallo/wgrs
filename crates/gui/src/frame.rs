@@ -4,8 +4,8 @@
 use crate::shell::Shell;
 use gpui_kit::{
     App, Bounds, Context, Decorations, DispatchPhase, Div, Entity, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Point, Render, ResizeEdge, Size, Styled, Window, WindowButton,
-    WindowButtonLayout, canvas,
+    MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, PlatformInput, Point, Render, ResizeEdge,
+    Size, Styled, Window, WindowButton, WindowButtonLayout, canvas,
     component::{
         ActiveTheme as _, IconName, Sizable as _, StyledExt as _, TitleBar, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -93,8 +93,8 @@ fn is_on_covered_title_bar(position: Point<Pixels>, window: &mut Window, cx: &mu
         && window.has_active_dialog(cx)
 }
 
-/// Not a listener of an element, because those do not hear of what happens over a scrollbar or a dialog.
-fn grab() -> impl IntoElement {
+/// Not listeners of an element, because those do not hear of what happens over a scrollbar or a dialog.
+fn pointer() -> impl IntoElement {
     let paint = |_, _, window: &mut Window, _: &mut App| {
         window.on_mouse_event(|event: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
@@ -106,6 +106,20 @@ fn grab() -> impl IntoElement {
             } else if is_on_covered_title_bar(event.position, window, cx) {
                 cx.stop_propagation();
                 window.start_window_move();
+            }
+        });
+        // The toolkit goes on with the last place of the pointer after it left, and what was there stays
+        // highlighted.
+        window.on_mouse_event(|event: &MouseExitEvent, phase, window, cx| {
+            // While the keyboard is in use nothing is highlighted, and this would hide the focus.
+            let shows = event.pressed_button.is_none() && !window.last_input_was_keyboard();
+            if phase == DispatchPhase::Bubble && shows {
+                window.defer(cx, |window, cx| {
+                    let position = point(px(-100.), px(-100.));
+                    let outside =
+                        MouseMoveEvent { position, modifiers: window.modifiers(), ..Default::default() };
+                    window.dispatch_event(PlatformInput::MouseMove(outside), cx);
+                });
             }
         });
     };
@@ -214,7 +228,7 @@ impl Render for Frame {
         self.restore_size(window);
         v_flex()
             .size_full()
-            .child(grab())
+            .child(pointer())
             .when(has_title_bar(window), |frame| frame.child(self.title_bar(window, cx)))
             .child(div().flex_1().min_h_0().w_full().child(self.shell.clone()))
     }

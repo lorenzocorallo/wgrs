@@ -2,6 +2,7 @@
 
 use crate::{
     cli::Request,
+    frame::{self, Frame},
     instance::{Incoming, Primary},
     preferences::Preferences,
     shell::Shell,
@@ -9,7 +10,7 @@ use crate::{
 use futures::StreamExt as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Entity, GraphicalEnvironment, Point, QuitMode,
-    Task, Window, WindowBounds, WindowDecorations, WindowOptions, WindowingRequest, px, size,
+    Size, Task, Window, WindowBounds, WindowDecorations, WindowOptions, WindowingRequest, px, size,
 };
 use std::process;
 use wgrs_common::{APP_ID, settings::Settings};
@@ -23,7 +24,7 @@ pub fn run(request: Request, settings: Settings, primary: Primary, cx: &mut App)
         // Taking only the field that is used would drop the connection, and the name with it.
         let Primary { mut requests, _connection } = primary;
         let (mut window, shell) = match opening.await {
-            Ok(opened) => opened,
+            Ok((window, frame)) => (window, frame.read_with(cx, |frame, _| frame.shell().clone())),
             Err(error) => fail(error),
         };
         while let Some(Incoming { request, accepted }) = requests.next().await {
@@ -54,10 +55,11 @@ fn open(
     bounds: Option<WindowBounds>,
     cx: &mut App,
     shell: impl FnOnce(&mut Window, &mut App) -> Entity<Shell> + 'static,
-) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Shell>)>> {
+) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Frame>)>> {
     // The compositor decides about the place, and in a tiling layout about the size, too.
-    let bounds =
-        bounds.unwrap_or(WindowBounds::Windowed(Bounds::new(Point::default(), size(px(960.), px(640.)))));
+    let content = size(px(960.), px(640.));
+    let is_first = bounds.is_none();
+    let bounds = bounds.unwrap_or(WindowBounds::Windowed(Bounds::new(Point::default(), content)));
     let options = WindowOptions {
         titlebar: None,
         app_id: Some(APP_ID.into()),
@@ -68,7 +70,15 @@ fn open(
     };
     gpui_kit::open_window(options, cx, move |window, cx| {
         window.set_window_title("wgrs");
-        shell(window, cx)
+        if is_first {
+            // Only now it is known whether the compositor draws the frame.
+            let extent = frame::extent(window);
+            if extent != Size::default() {
+                window.resize(content + extent);
+            }
+        }
+        let shell = shell(window, cx);
+        cx.new(|_| Frame::new(shell))
     })
 }
 

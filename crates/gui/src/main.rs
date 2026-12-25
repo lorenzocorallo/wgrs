@@ -9,6 +9,7 @@ mod details;
 mod editor;
 mod export;
 mod format;
+mod frame;
 mod held_key;
 mod import;
 mod instance;

@@ -947,7 +947,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.may_leave(Leave::Window, window, cx) {
             window.remove_window();
         }

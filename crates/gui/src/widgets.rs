@@ -195,17 +195,23 @@ pub struct Copy {
     id: ElementId,
     value: SharedString,
     shown: AnyElement,
+    tab_index: isize,
 }
 
 impl Copy {
     pub fn new(id: impl Into<ElementId>, value: impl Into<SharedString>, shown: impl IntoElement) -> Self {
-        Self { id: id.into(), value: value.into(), shown: shown.into_any_element() }
+        Self { id: id.into(), value: value.into(), shown: shown.into_any_element(), tab_index: 0 }
+    }
+
+    pub fn tab_index(mut self, tab_index: isize) -> Self {
+        self.tab_index = tab_index;
+        self
     }
 }
 
 impl RenderOnce for Copy {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { id, value, shown } = self;
+        let Self { id, value, shown, tab_index } = self;
         // The number of the last click, while its check mark is on the screen.
         let copied = window.use_keyed_state(id.clone(), cx, |_, _| (0_usize, false));
         let (count, is_copied) = *copied.read(cx);
@@ -232,7 +238,7 @@ impl RenderOnce for Copy {
             .gap_1p5()
             .rounded(px(6.))
             .cursor_pointer()
-            .tab_index(0)
+            .tab_index(tab_index)
             .hover(move |row| row.bg(hover))
             .active(move |row| row.bg(active))
             .focus_visible(move |row| row.bg(hover).border_color(ring))

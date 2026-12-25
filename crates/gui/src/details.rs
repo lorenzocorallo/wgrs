@@ -21,9 +21,9 @@ use futures::{
 };
 use gpui_kit::{
     Anchor, AnyElement, App, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, Pixels, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
-    Window,
+    InteractiveElement as _, IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _, Pixels,
+    Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    UniformListScrollHandle, Window,
     component::{
         ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -51,12 +51,17 @@ const MAX_WIDTH: Pixels = px(944.);
 const SECTIONS: usize = 2;
 const LABEL: Pixels = px(128.);
 const ROW: Pixels = px(36.);
+/// So much below and above the window is laid out as well.
+const OVERDRAW: Pixels = px(200.);
 /// Of the columns of peers, with the space before them.
 const KEY: Pixels = px(96.);
 const HANDSHAKE: Pixels = px(108.);
 const BYTES: Pixels = px(96.);
 /// The least for the name of a peer.
 const PEER: Pixels = px(200.);
+/// Tab comes to the rows of peers after everything above them, and then to what the open ones contain.
+const ROWS_TAB: isize = 1;
+const PEER_TAB: isize = 2;
 /// Without a handshake for this long, the kernel stops using the session.
 const SILENCE: Duration = Duration::from_secs(180);
 /// A peer can have thousands of ranges. Nobody reads them here.
@@ -137,7 +142,7 @@ pub struct Details {
     /// The connect button, which is where the keyboard focus enters.
     focus: FocusHandle,
     _store: Subscription,
-    _visibility: Option<Subscription>,
+    _window: Option<[Subscription; 2]>,
 }
 
 impl EventEmitter<DetailsEvent> for Details {}
@@ -152,7 +157,7 @@ impl Details {
     pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
         Self {
             _store: cx.observe(&store, |this, _, cx| this.update(cx)),
-            _visibility: None,
+            _window: None,
             store,
             names: Vec::new(),
             shown: Vec::new(),
@@ -165,8 +170,8 @@ impl Details {
             arrived: None,
             open_peers: HashSet::new(),
             cursor: 0,
-            peers_focus: cx.focus_handle().tab_stop(true),
-            list: ListState::new(0, ListAlignment::Top, px(200.)),
+            peers_focus: cx.focus_handle().tab_index(ROWS_TAB).tab_stop(true),
+            list: ListState::new(0, ListAlignment::Top, OVERDRAW),
             several_scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
         }
@@ -176,7 +181,15 @@ impl Details {
     pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let on_change =
             |this: &mut Self, _, window: &mut Window, cx: &mut Context<Self>| this.count(window, cx);
-        self._visibility = Some(cx.observe_window_visibility(window, on_change));
+        let visibility = cx.observe_window_visibility(window, on_change);
+        // They can be below the edge of the window when Tab gets there.
+        let peers = cx.on_focus(&self.peers_focus, window, |this, window, cx| {
+            if window.last_input_was_keyboard() {
+                this.reveal_cursor();
+                cx.notify();
+            }
+        });
+        self._window = Some([visibility, peers]);
         // It waits for the frames of the last window.
         self.counting = None;
     }
@@ -257,11 +270,22 @@ impl Details {
             self.peers_focus.focus(window, cx);
             if self.cursor == 0 {
                 // With what is above.
-                self.list.scroll_by(-ROW * 1000.);
+                self.list.scroll_to(ListOffset::default());
             }
-            self.list.scroll_to_reveal_item(SECTIONS + self.cursor);
+            self.reveal_cursor();
         }
         cx.notify();
+    }
+
+    fn reveal_cursor(&self) {
+        let item = SECTIONS + self.cursor;
+        let laid_out = self.list.viewport_bounds().bottom() + OVERDRAW;
+        if self.list.bounds_for_item(item).is_some_and(|row| row.top() < laid_out) {
+            self.list.scroll_to_reveal_item(item);
+        } else {
+            // That adds up heights, and those of the rows in between are not known.
+            self.list.scroll_to(ListOffset { item_ix: item, offset_in_item: px(0.) });
+        }
     }
 
     fn toggle_peer(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -612,7 +636,7 @@ impl Details {
             })
             .when(!info.dns.is_empty(), |own| own.child(field("DNS", values("dns", &info.dns, cx))))
             .when(!info.public_key.is_empty(), |own| {
-                own.child(field("Public key", key("interface-key", &info.public_key, cx)))
+                own.child(field("Public key", key("interface-key", &info.public_key, cx).into_any_element()))
             })
             .when(info.listen_port != 0, |own| {
                 own.child(field("Listen port", info.listen_port.to_string().into_any_element()))
@@ -739,7 +763,7 @@ impl Details {
     ) -> Div {
         let quiet = |text: String| div().text_color(cx.theme().muted_foreground).child(text);
         let copy = |name: &'static str, value: &str| {
-            Copy::new((name, index), value.to_owned(), mono(value.to_owned(), cx)).into_any_element()
+            Copy::new((name, index), value.to_owned(), mono(value.to_owned(), cx)).tab_index(PEER_TAB)
         };
         let stats = self.stats(peer, only);
         // The address in use, where the config has a name or nothing at all.
@@ -749,8 +773,10 @@ impl Details {
             (configured, None) if configured.is_empty() => {
                 quiet("Waits for the peer to connect".into()).into_any_element()
             }
-            (configured, None) => copy("endpoint", configured),
-            (configured, Some(used)) if configured.is_empty() => copy("endpoint-used", used),
+            (configured, None) => copy("endpoint", configured).into_any_element(),
+            (configured, Some(used)) if configured.is_empty() => {
+                copy("endpoint-used", used).into_any_element()
+            }
             (configured, Some(used)) => v_flex()
                 .items_start()
                 .child(copy("endpoint", configured))
@@ -767,10 +793,14 @@ impl Details {
         v_flex()
             .child(field("Endpoint", endpoint))
             .when(!allowed.is_empty(), |peer_fields| {
-                let all = Copy::new(("allowed", index), peer.allowed_ips.join(", "), mono(allowed, cx));
+                let all = Copy::new(("allowed", index), peer.allowed_ips.join(", "), mono(allowed, cx))
+                    .tab_index(PEER_TAB);
                 peer_fields.child(field("Allowed IPs", all.into_any_element()))
             })
-            .child(field("Public key", key(("peer-key", index), &peer.public_key, cx)))
+            .child(field(
+                "Public key",
+                key(("peer-key", index), &peer.public_key, cx).tab_index(PEER_TAB).into_any_element(),
+            ))
             .when(peer.persistent_keepalive > 0, |fields| {
                 let text = format!("Every {} s", peer.persistent_keepalive);
                 fields.child(field("Keepalive", text.into_any_element()))
@@ -881,8 +911,8 @@ fn values(id: &'static str, values: &[String], cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn key(id: impl Into<ElementId>, key: &str, cx: &App) -> AnyElement {
-    Copy::new(id, key.to_owned(), mono(key.to_owned(), cx).truncate()).into_any_element()
+fn key(id: impl Into<ElementId>, key: &str, cx: &App) -> Copy {
+    Copy::new(id, key.to_owned(), mono(key.to_owned(), cx).truncate())
 }
 
 /// Enough to tell two peers apart. The rest is one click away.

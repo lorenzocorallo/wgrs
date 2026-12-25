@@ -358,7 +358,7 @@ impl TunnelList {
         if selected > 1 && is_narrow(window) {
             return footer
                 .child(div().flex_1().child(format!("{selected} selected")))
-                .children(switch_buttons(self.selected.clone(), &self.store).map(|button| button.small()))
+                .children(switch_buttons(self.selected.clone(), &self.store, cx).map(|button| button.small()))
                 .child(more_button().small().dropdown_menu_with_anchor(Anchor::BottomRight, more_menu))
                 .into_any_element();
         }
@@ -407,17 +407,34 @@ impl TunnelList {
     }
 }
 
-/// For several tunnels at once.
-pub fn switch_buttons(names: Vec<SharedString>, store: &Entity<Store>) -> [Button; 2] {
+/// For several tunnels at once. The primary one does the same as the space bar.
+pub fn switch_buttons(names: Vec<SharedString>, store: &Entity<Store>, cx: &App) -> [Button; 2] {
+    let known = store.read(cx);
+    let phases: Vec<_> =
+        names.iter().filter_map(|name| known.get(name)).map(|tunnel| known.phase(tunnel)).collect();
+    let any_on = phases.iter().any(|phase| phase.is_on());
+    let any_off = phases.iter().any(|phase| !phase.is_on() && *phase != Phase::Deleting);
     let set = |active: bool| {
         let (names, store) = (names.clone(), store.clone());
-        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+        move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
             store.update(cx, |store, cx| store.set_active(names.clone(), active, cx));
+            if matches!(event, ClickEvent::Keyboard(_)) {
+                // The button may have nothing left to do and would keep the focus. The shell gives it back.
+                window.blur(cx);
+            }
         }
     };
     [
-        Button::new("connect").primary().label("Connect").on_click(set(true)),
-        Button::new("disconnect").label("Disconnect").on_click(set(false)),
+        Button::new("connect")
+            .when(any_off, |button| button.primary())
+            .label("Connect")
+            .disabled(!any_off)
+            .on_click(set(true)),
+        Button::new("disconnect")
+            .when(any_on && !any_off, |button| button.primary())
+            .label("Disconnect")
+            .disabled(!any_on)
+            .on_click(set(false)),
     ]
 }
 

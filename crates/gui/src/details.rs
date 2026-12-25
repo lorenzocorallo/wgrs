@@ -502,7 +502,7 @@ impl Details {
         };
         let actions = h_flex()
             .gap_2()
-            .children(switch_buttons(self.names.clone(), &self.store))
+            .children(switch_buttons(self.names.clone(), &self.store, cx))
             .child(more_button().dropdown_menu_with_anchor(Anchor::TopRight, more_menu));
         let title = format!("{} tunnels selected", self.shown.len());
         message_page(IconName::Network, title, text, Some(actions.into_any_element()), cx)

@@ -654,7 +654,7 @@ impl Details {
             })
             .when(info.mtu != 0, |own| own.child(field("MTU", info.mtu.to_string().into_any_element())))
             .when(info.has_hooks, |own| {
-                let text = div().child("Runs commands as root when it connects or disconnects");
+                let text = div().min_w_0().child("Runs commands as root when it connects or disconnects");
                 own.child(field("Commands", text.text_color(cx.theme().warning).into_any_element()))
             })
             .child(field("Connect at boot", h_flex().h_5().child(autostart).into_any_element()));

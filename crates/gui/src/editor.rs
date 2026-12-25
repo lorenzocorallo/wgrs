@@ -445,18 +445,16 @@ impl Editor {
             self.name.update(cx, |name, cx| name.focus(window, cx));
             return;
         }
+        // The last check may be older than the last keystroke. This comes before anything makes the text
+        // read-only, because then the toolkit forgets what can be undone.
+        let text = self.text.read(cx).text().clone();
+        self.apply_check(check(&Zeroizing::new(text.to_string())), cx);
         if !reconnect && self.must_reconnect(cx).is_some() {
             self.message = Some(Message::Hint("This needs “Save and reconnect”."));
-            cx.notify();
             return;
         }
         self.message = None;
-        let text = self.text.read(cx).text().clone();
-        // The last check may be older than the last keystroke. This comes before anything makes the text
-        // read-only, because then the toolkit forgets what can be undone.
-        let checked = check(&Zeroizing::new(text.to_string()));
-        if checked.errors > 0 {
-            self.apply_check(checked, cx);
+        if self.checked.errors > 0 {
             let first = self.checked.problems.iter().position(|p| p.severity == Severity::Error);
             self.jump_to(first.unwrap_or(0), window, cx);
             return;

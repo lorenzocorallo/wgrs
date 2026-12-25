@@ -1,6 +1,6 @@
 //! Keyboard shortcuts.
 
-use gpui_kit::{App, KeyBinding, actions};
+use gpui_kit::{App, KeyBinding, actions, component::input::Redo};
 
 actions!(
     wgrs,
@@ -48,6 +48,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-,", OpenSettings, shell),
         KeyBinding::new("ctrl-e", EditTunnel, shell),
         KeyBinding::new("ctrl-s", Save, shell),
+        // The toolkit has only Ctrl+Y.
+        KeyBinding::new("ctrl-shift-z", Redo, Some("Input")),
         KeyBinding::new("f8", NextProblem, Some("Editing")),
         KeyBinding::new("ctrl-f", FocusFilter, shell),
         KeyBinding::new("escape", Back, shell),

@@ -696,6 +696,8 @@ impl Shell {
                     Ok(stored) => this.open_editor(Some(stored), window, cx),
                     Err(failure) => {
                         this.notify(Notice::new(format!("Could not open {name}"), &failure), window, cx);
+                        // Maybe it is gone.
+                        this.store.update(cx, |store, cx| store.refresh(cx));
                     }
                 }
             });

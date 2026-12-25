@@ -239,11 +239,12 @@ pub fn normalize(text: &str) -> Zeroizing<String> {
     out
 }
 
-/// Starting point for a tunnel written by hand.
+/// Starting point for a tunnel written by hand. What only the user can know is empty, which is an error,
+/// so that nobody saves an example and sends all traffic to a server that does not exist.
 pub fn template(private_key: &SecretKey) -> Zeroizing<String> {
     Zeroizing::new(format!(
-        "[Interface]\nPrivateKey = {}\nAddress = 10.0.0.2/32\nDNS = 1.1.1.1\n\n\
-         [Peer]\nPublicKey = \nEndpoint = vpn.example.com:51820\nAllowedIPs = 0.0.0.0/0, ::/0\n\
+        "[Interface]\nPrivateKey = {}\nAddress = \n\n\
+         [Peer]\nPublicKey = \nEndpoint = \nAllowedIPs = 0.0.0.0/0, ::/0\n\
          PersistentKeepalive = 25\n",
         *private_key.to_base64()
     ))
@@ -492,12 +493,12 @@ impl Parser<'_> {
             );
             return;
         }
-        if !self.check_value(name, line, key.clone(), &value) {
-            return;
-        }
         if !matches!(name, "Address" | "DNS") {
             let previous = self.interface_seen.insert(name, line);
-            self.note_repeat(name, previous, line, key);
+            self.note_repeat(name, previous, line, key.clone());
+        }
+        if !self.check_value(name, line, key, &value) {
+            return;
         }
         let text = &self.text[value.clone()];
         match name {
@@ -572,12 +573,12 @@ impl Parser<'_> {
         if name == "AllowedIPs" {
             self.peers[index].has_allowed_ips = true;
         }
-        if !self.check_value(name, line, key.clone(), &value) {
-            return;
-        }
         if name != "AllowedIPs" {
             let previous = self.peers[index].seen.insert(name, line);
-            self.note_repeat(name, previous, line, key);
+            self.note_repeat(name, previous, line, key.clone());
+        }
+        if !self.check_value(name, line, key, &value) {
+            return;
         }
         let text = &self.text[value.clone()];
         match name {

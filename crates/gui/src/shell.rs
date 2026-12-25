@@ -129,6 +129,8 @@ pub struct Shell {
     /// Messages that the user did not close yet, and the number of the last one.
     unread: Vec<(u64, Notice)>,
     last_notice: u64,
+    /// The user wants to close the window, which waits for a tunnel that is down only for a moment.
+    closing: bool,
     /// What had the focus in the window that this view is about to leave.
     focused: Option<FocusHandle>,
     _subscriptions: Vec<Subscription>,
@@ -151,6 +153,10 @@ impl Shell {
             cx.observe_in(&store, window, |this, _, window, cx| {
                 if this.focus.is_focused(window) {
                     this.restore_focus(window, cx);
+                }
+                if this.closing && !this.store.read(cx).is_reconnecting() {
+                    this.closing = false;
+                    this.quit(window, cx);
                 }
                 cx.notify();
             }),
@@ -196,6 +202,7 @@ impl Shell {
             refocus: false,
             unread: Vec::new(),
             last_notice: 0,
+            closing: false,
             focused: None,
             _subscriptions: subscriptions,
             _window_subscriptions: Vec::new(),
@@ -294,6 +301,8 @@ impl Shell {
     }
 
     fn on_notice(&mut self, _: &Entity<Store>, notice: &Notice, window: &mut Window, cx: &mut Context<Self>) {
+        // If the tunnel did not come back, the user has to see it.
+        self.closing = false;
         let details_visible =
             self.pages.is_empty() && self.editor.is_none() && (self.content_open || !is_narrow(window));
         let shown_there =
@@ -471,16 +480,22 @@ impl Shell {
             self.ask(Question::CloseEarly, window, cx);
             return false;
         }
-        let Some((editor, _)) = &self.editor else { return true };
-        if editor.read(cx).is_working() {
-            // Discarding is not possible any more. The editor shows that it is busy.
+        if let Some((editor, _)) = &self.editor {
+            if editor.read(cx).is_working() {
+                // Discarding is not possible any more. The editor shows that it is busy.
+                return false;
+            }
+            if editor.read(cx).is_dirty(cx) {
+                self.ask(Question::Discard(leave), window, cx);
+                return false;
+            }
+        }
+        // Whoever asks a second time does not want to wait.
+        if closing && !self.closing && self.store.read(cx).is_reconnecting() {
+            self.closing = true;
             return false;
         }
-        if !editor.read(cx).is_dirty(cx) {
-            return true;
-        }
-        self.ask(Question::Discard(leave), window, cx);
-        false
+        true
     }
 
     /// The toolkit delivers answers to the window that read their receiver while drawing. Without this,
@@ -592,7 +607,7 @@ impl Shell {
                 self.focus_list(window, cx);
             }
             Leave::New => self.new_tunnel(window, cx),
-            Leave::Window => window.remove_window(),
+            Leave::Window => self.quit(window, cx),
         }
     }
 

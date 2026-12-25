@@ -104,6 +104,8 @@ struct Pending {
     /// Tells an operation apart from the one that replaced it.
     id: u64,
     phase: Phase,
+    /// It is only down for a moment and must not stay that way.
+    reconnecting: bool,
 }
 
 pub struct Store {
@@ -121,7 +123,8 @@ pub struct Store {
     autostart: HashMap<SharedString, bool>,
     /// Why the last attempt to connect failed.
     failures: HashMap<SharedString, SharedString>,
-    /// The etag of the config that a connected tunnel uses, if this window has stored another one since.
+    /// The etag of the config that a connected tunnel uses, if this window has stored another one since. Only a
+    /// reminder: the next window does not know it.
     in_use: HashMap<SharedString, String>,
     next_id: u64,
     listing: bool,
@@ -363,7 +366,7 @@ impl Store {
 
     /// Disconnects and connects again, unless the user wants something else in between.
     pub fn reconnect(&mut self, name: SharedString, cx: &mut Context<Self>) {
-        let names = vec![name];
+        let names = vec![name.clone()];
         let Some(id) = self.begin(&names, Phase::Disconnecting, cx) else { return };
         let request: Vec<String> = names.iter().map(|name| name.to_string()).collect();
         let call = self.backend.call(cx, async move |manager| manager.set_active(&request, false).await);
@@ -371,7 +374,20 @@ impl Store {
             this.switched(name, false);
             this.update_shown(cx);
             this.set_active([name.clone()], true, cx);
+            this.mark_reconnecting(name);
         });
+        self.mark_reconnecting(&name);
+    }
+
+    fn mark_reconnecting(&mut self, name: &SharedString) {
+        if let Some(pending) = self.pending.get_mut(name) {
+            pending.reconnecting = true;
+        }
+    }
+
+    /// Whether ending now could leave a tunnel disconnected that the user wants to be connected.
+    pub fn is_reconnecting(&self) -> bool {
+        self.pending.values().any(|pending| pending.reconnecting)
     }
 
     pub fn delete(&mut self, mut names: Vec<SharedString>, cx: &mut Context<Self>) {
@@ -390,7 +406,7 @@ impl Store {
         }
         self.next_id += 1;
         for name in names {
-            self.pending.insert(name.clone(), Pending { id: self.next_id, phase });
+            self.pending.insert(name.clone(), Pending { id: self.next_id, phase, reconnecting: false });
             self.failures.remove(name);
         }
         cx.notify();

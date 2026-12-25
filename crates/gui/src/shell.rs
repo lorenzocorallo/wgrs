@@ -362,6 +362,8 @@ impl Shell {
                 }
                 cx.notify();
             }
+            // For several the list itself has the buttons if it fills the window.
+            ListEvent::Open if self.list.read(cx).selected().len() != 1 => {}
             ListEvent::Open => {
                 self.content_open = true;
                 self.focus_content(window, cx);
@@ -373,8 +375,8 @@ impl Shell {
     fn show_selected(&mut self, cx: &mut Context<Self>) {
         let names = self.list.read(cx).selected().to_vec();
         if self.editor.is_none() {
-            // An empty page would have no way back.
-            self.content_open &= !names.is_empty();
+            // Only the page of a single tunnel has a way back.
+            self.content_open &= names.len() == 1;
         }
         self.set_opening(None, cx);
         self.details.update(cx, |details, cx| details.show(names, cx));

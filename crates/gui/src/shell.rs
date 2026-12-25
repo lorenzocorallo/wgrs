@@ -369,6 +369,16 @@ impl Shell {
                     }
                     self.close_editor(cx);
                 }
+                // The tunnel is gone. In a small window the page of another one would look the same.
+                let is_gone = !by_user
+                    && self.editor.is_none()
+                    && self.details.read(cx).names() != self.list.read(cx).selected();
+                if is_gone && mem::take(&mut self.content_open) {
+                    let is_covered = !self.pages.is_empty() || has_dialog(window, cx);
+                    if is_narrow(window) && !is_covered {
+                        self.focus_list(window, cx);
+                    }
+                }
                 self.show_selected(cx);
             }
             ListEvent::Clicked => {

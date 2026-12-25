@@ -59,6 +59,8 @@ jobs:
     timeout-minutes: 60
     # The oldest distribution that is supported. What is built against its glibc runs on all others.
     container: debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
+    outputs:
+      checksum: ${{ steps.packages.outputs.checksum }}
     steps:
       - name: Install packages
         run: >
@@ -96,8 +98,10 @@ jobs:
           WGRS_VERSION=$(packaging/version) cargo build --workspace --release --locked
           cargo about generate --locked --fail packaging/licenses.hbs -o target/release/third-party.txt
       - name: Make the packages, and older ones to upgrade from
+        id: packages
         run: |
           packaging/package.sh packages/new
+          echo "checksum=$(sha256sum <packages/new/SHA256SUMS)" >>"$GITHUB_OUTPUT"
           WGRS_VERSION=0.0.0.r1.g0000000 packaging/package.sh packages/old
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -133,7 +137,7 @@ jobs:
 
   publish:
     if: github.ref == 'refs/heads/main'
-    needs: [check, dependencies, install]
+    needs: [check, dependencies, packages, install]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -149,6 +153,10 @@ jobs:
         with:
           name: packages
           path: packages
+      - name: Make sure that no other job has replaced them
+        run: cd packages/new && sha256sum -c - SHA256SUMS <<<"${CHECKSUM%-}SHA256SUMS"
+        env:
+          CHECKSUM: ${{ needs.packages.outputs.checksum }}
       # Lets everybody check that a file comes from here: gh attestation verify FILE -R lorenzocorallo/wgrs
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

@@ -72,7 +72,7 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 /// For the overview, in the order people need them.
-pub const SHORTCUTS: [(&str, &[&str]); 14] = [
+pub const SHORTCUTS: [(&str, &[&str]); 15] = [
     ("Choose a tunnel", &["up", "down"]),
     ("Connect or disconnect", &["space"]),
     ("Show details", &["enter"]),
@@ -85,6 +85,7 @@ pub const SHORTCUTS: [(&str, &[&str]); 14] = [
     ("Delete", &["delete"]),
     ("Save", &["ctrl-s"]),
     ("Settings", &["ctrl-,"]),
+    ("Keyboard shortcuts", &["f1"]),
     ("Close a message or go back", &["escape"]),
     ("Quit", &["ctrl-q"]),
 ];

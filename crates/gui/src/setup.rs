@@ -133,7 +133,7 @@ impl Setup {
             .gap_4()
             .child(div().text_sm().child(
                 "wgrs connects the WireGuard tunnels of this computer. They stay in /etc/wireguard, \
-                 where wg-quick and other tools find them, too.",
+                 where other WireGuard tools find them, too.",
             ))
             .child(state)
             .child(div().text_sm().text_color(cx.theme().muted_foreground).child(

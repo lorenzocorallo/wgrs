@@ -148,7 +148,7 @@ impl Render for SettingsPage {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(PageEvent::RunSetup)))
             .into_any_element();
         let version =
-            format!("wgrs {}, free software under the GPL-3.0-only licence", env!("CARGO_PKG_VERSION"));
+            format!("wgrs {}, free software under the GPL-3.0-only license", env!("CARGO_PKG_VERSION"));
         let content = v_flex()
             .child(setting(
                 "Theme",

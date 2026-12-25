@@ -1,0 +1,136 @@
+#!/bin/bash
+# Installs a package in a clean machine of its distribution with install.sh, uses it, upgrades it and removes it.
+# Usage: testbed/test-package [--keep] BASE OLD NEW
+#   BASE       an image such as debian:13
+#   OLD, NEW   two directories from packaging/package.sh, the first with a lower version
+#   --keep     leaves the machine running, with NEW installed
+# See test-daemon for the tests of the service.
+set -euo pipefail
+
+if [[ ${1:-} != --inside ]]; then
+  keep=
+  if [[ $1 == --keep ]]; then keep=1; shift; fi
+  export WGRS_TESTBED_BASE=$1 WGRS_TESTBED=${WGRS_TESTBED:-wgrs-package-${1//[:\/]/-}}
+  root=$(dirname "${BASH_SOURCE[0]}")/..
+  testbed=$root/testbed/testbed
+
+  [[ $keep ]] || trap '$testbed down' EXIT
+  $testbed up
+  stage=$(mktemp -d)
+  chmod 755 "$stage"
+  cp -r -- "$2" "$stage/old"
+  cp -r -- "$3" "$stage/new"
+  cp -- "$root/install.sh" "${BASH_SOURCE[0]}" "$stage"
+  $testbed copy "$stage" /opt/test
+  rm -r "$stage"
+  $testbed root /opt/test/test-package --inside "$keep"
+  exit
+fi
+
+# ---- From here on, this runs as root in the machine. ----
+
+keep=$2
+service=io.github.lorenzocorallo.Wgrs1
+passed=0 failed=0
+
+# is WHAT EXPECTED ACTUAL
+is() {
+  if [[ $2 == "$3" ]]; then
+    passed=$((passed + 1)); printf '  ok      %s\n' "$1"
+  else
+    failed=$((failed + 1)); printf '  FAILED  %s\n          expected: %s\n          got:      %s\n' "$1" "$2" "$3"
+  fi
+}
+yes() { local what=$1; shift; if "$@" >/dev/null 2>&1; then is "$what" 0 0; else is "$what" 0 "$?"; fi; }
+no() { local what=$1; shift; if "$@" >/dev/null 2>&1; then is "$what" failure success; else is "$what" 1 1; fi; }
+as() {
+  local user=$1; shift
+  systemd-run --quiet --pipe --wait --collect --expand-environment=no --user --machine="$user@.host" -- "$@"
+}
+call() {
+  local user=$1; shift
+  as "$user" busctl --json=short --allow-interactive-authorization=no -- \
+    call $service /io/github/lorenzocorallo/Wgrs1 $service "$@" 2>&1 || true
+}
+# Without a terminal, as in a script. The user calls sudo through it.
+install_from() { as tester env WGRS_RELEASE="file:///opt/test/$1" sh /opt/test/install.sh 2>&1; }
+version() {
+  if type -p dpkg-query >/dev/null; then
+    dpkg-query -W -f '${Version}' wgrs 2>/dev/null
+  elif type -p rpm >/dev/null; then
+    rpm -q --qf '%{version}' wgrs
+  else
+    pacman -Q wgrs | sed 's/wgrs //; s/-1$//'
+  fi
+}
+remove() {
+  if type -p apt-get >/dev/null; then
+    apt-get remove -y wgrs
+  elif type -p dnf >/dev/null; then
+    dnf remove -y wgrs
+  else
+    pacman -R --noconfirm wgrs
+  fi
+}
+libexec=/usr/libexec
+if type -p pacman >/dev/null; then libexec=/usr/lib; fi
+tray() { as tester systemctl --user show -P MainPID wgrs-tray.service; }
+
+. /etc/os-release
+printf '%s\n' "$PRETTY_NAME"
+# As a desktop does. The user has used wgrs before and wants the icon.
+as tester sh -c 'mkdir -p ~/.config/wgrs ~/.config/systemd/user
+  echo "{\"setup_done\": true}" >~/.config/wgrs/settings.json
+  printf "[Unit]\nBindsTo=graphical-session.target\n" >~/.config/systemd/user/desktop.target
+  systemctl --user daemon-reload && systemctl --user start desktop.target'
+
+printf 'Install\n'
+if ! out=$(install_from old); then printf '%s\n' "$out"; is 'the installation' works failed; exit 1; fi
+old=$(version)
+no 'it is installed' test -z "$old"
+yes 'wgrs starts' as tester wgrs --version
+is 'all libraries are there' '' "$(ldd /usr/bin/wgrs /usr/bin/wgrs-tray $libexec/wgrs/wgrsd | grep 'not found' || true)"
+for library in libvulkan.so.1 libwayland-client.so.0; do
+  yes "also $library" sh -c "ldconfig -p | grep -q $library"
+done
+yes 'and a Vulkan driver' sh -c 'ls /usr/share/vulkan/icd.d/*.json'
+yes 'and fc-match' as tester fc-match --format '%{family[0]}' sans-serif
+is 'the units are valid' '' "$(systemd-analyze verify wgrsd.service 2>&1 | grep -F wgrs || true)"
+
+printf 'Use\n'
+key=$(wg genkey)
+config() { printf '[Interface]\nPrivateKey = %s\nAddress = 10.99.0.1/24\n' "$key"; }
+is 'the service answers' '"data":[[]]}' "$(call tester ListTunnels | sed 's/^{"type":"[^"]*",//')"
+is 'an administrator needs no password to create a tunnel' '{"type":"s"' "$(call tester SaveTunnel '(ssssb)' test "$(config)" '' '' false | cut -d, -f1)"
+is 'others do' 'Call failed: administrator authentication is needed' "$(call guest SaveTunnel '(ssssb)' test2 "$(config)" '' '' false)"
+is 'it connects' '{"type":"a(ss)","data":[[["test",""]]]}' "$(call tester SetActive asb 1 test true)"
+index=$(cat /sys/class/net/test/ifindex)
+no 'the tray runs, without a new login' test "$(tray)" = 0
+
+printf 'Upgrade\n'
+pid=$(systemctl show -P MainPID wgrsd)
+icon=$(tray)
+is 'the old service is running' active "$(systemctl is-active wgrsd)"
+if ! out=$(install_from new); then printf '%s\n' "$out"; is 'the upgrade' works failed; exit 1; fi
+new=$(version)
+no "$old is replaced by $new" test "$old" = "$new"
+is 'wgrs knows which build it is' "wgrs ${new/\~/.}" "$(wgrs --version)"
+no 'the old service is gone' test -e "/proc/$pid"
+is 'the tunnel was not touched' "$index" "$(cat /sys/class/net/test/ifindex)"
+is 'the new service sees it' '["test",true' "$(call tester ListTunnels | grep -o '\["test",true')"
+no 'the new tray runs' test "$(tray)" = 0 -o "$(tray)" = "$icon"
+yes 'again changes nothing' install_from new
+
+if [[ ! $keep ]]; then
+  printf 'Remove\n'
+  if ! out=$(remove 2>&1); then printf '%s\n' "$out"; is 'the removal' works failed; exit 1; fi
+  is 'the tunnel was not touched' "$index" "$(cat /sys/class/net/test/ifindex)"
+  yes 'its config is still there' test -s /etc/wireguard/test.conf
+  is 'the tray is gone' '' "$(pgrep -x wgrs-tray || true)"
+  is 'and the service' '' "$(pgrep -x wgrsd || true)"
+  is 'no file is left' '' "$(find / -xdev \( -path /proc -o -path /opt -o -path /home -o -path /var \) -prune -o -iname '*wgrs*' -print)"
+  is 'D-Bus does not know it any more' 0 "$(busctl list --activatable --no-legend | grep -c Wgrs1 || true)"
+fi
+
+printf '%d passed, %d failed\n' "$passed" "$failed"
+((failed == 0))

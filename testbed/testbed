@@ -1,9 +1,12 @@
 #!/bin/bash
-# Disposable Arch machine for verifying wgrs. See `testbed/testbed help`.
+# Disposable machine for verifying wgrs. See `testbed/testbed help`.
 set -euo pipefail
 
 # Set WGRS_TESTBED to run several machines at once, for example one per worktree.
 name=${WGRS_TESTBED:-wgrs-testbed}
+# Set WGRS_TESTBED_BASE to an image such as debian:13 for a machine of another distribution.
+base=${WGRS_TESTBED_BASE:-}
+image=wgrs-testbed${base:+-${base//[:\/]/-}}
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 usage() {
@@ -13,8 +16,8 @@ Usage: testbed/testbed COMMAND
   up             build the image if needed and boot a fresh machine
   down           remove the machine
   root CMD...    run a command as root
-  user CMD...    run a command as \`tester\`: in wheel, with an active local session on seat0
-  guest CMD...   run a command as \`guest\`: not in wheel, no local session
+  user CMD...    run a command as \`tester\`: an administrator, with an active local session on seat0
+  guest CMD...   run a command as \`guest\`: not an administrator, no local session
   copy SRC DST   copy a file or directory into the machine
 
 The machine is a container named "$name" with its own network namespace. No host files or devices are
@@ -30,18 +33,20 @@ user_shell() {
 
 case ${1:-help} in
   up)
-    docker image inspect wgrs-testbed >/dev/null 2>&1 || docker build -t wgrs-testbed "$here"
+    if ! docker image inspect "$image" >/dev/null 2>&1; then
+      docker build -t "$image" ${base:+--file "$here/Dockerfile.distro" --build-arg "BASE=$base"} "$here"
+    fi
     docker rm -f "$name" >/dev/null 2>&1 || true
     docker run -d --name "$name" --hostname wgrs-testbed \
       --cgroupns=private --security-opt writable-cgroups=true \
       --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
       --cap-add SYS_ADMIN --cap-add NET_ADMIN --tmpfs /run --tmpfs /tmp \
       --sysctl net.ipv4.conf.all.src_valid_mark=1 --sysctl net.ipv6.conf.all.disable_ipv6=0 \
-      wgrs-testbed >/dev/null
+      "$image" >/dev/null
     docker exec "$name" sh -c 'until systemctl is-system-running --wait 2>&1 | grep -qE "running|degraded"; do sleep 0.2; done'
     # Let openresolv take over the file that the container runtime wrote, or `DNS =` fails. Its
     # nameservers become those of the uplink, so names still resolve.
-    docker exec "$name" sh -c 'cp /etc/resolv.conf /tmp/uplink && resolvconf -a eth0 < /tmp/uplink 2>/dev/null; resolvconf -u'
+    [[ $base ]] || docker exec "$name" sh -c 'cp /etc/resolv.conf /tmp/uplink && resolvconf -a eth0 < /tmp/uplink 2>/dev/null; resolvconf -u'
     # What a display manager does: a session on seat0, which polkit then treats as active and local.
     docker exec "$name" systemd-run --quiet --unit=seat-session -p PAMName=login -p User=tester \
       -p Environment="XDG_SEAT=seat0 XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user" sleep infinity

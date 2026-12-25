@@ -1,0 +1,36 @@
+# A machine like testbed/Dockerfile, of any supported distribution, to test the packages in. It has what
+# every desktop installation has and what the tests need. What wgrs needs is up to its package.
+ARG BASE
+FROM $BASE
+RUN set -eu; \
+    if command -v apt-get; then \
+      printf 'Package: linux-image-* wireguard-dkms\nPin: release *\nPin-Priority: -1\n' >/etc/apt/preferences.d/no-kernel; \
+      apt-get update; \
+      DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        systemd systemd-sysv libpam-systemd dbus dbus-user-session polkitd sudo curl ca-certificates jq python3 iproute2 iputils-ping procps; \
+    elif command -v dnf; then \
+      dnf install -y --setopt=install_weak_deps=False \
+        systemd systemd-pam util-linux dbus-broker dbus-tools polkit passwd sudo curl jq python3 iproute iputils procps-ng; \
+    else \
+      pacman -Syu --noconfirm --needed base polkit sudo curl jq python; \
+    fi
+# `tester` is an administrator, `guest` is not. Passwords exist only in this image.
+RUN set -eu; \
+    admins=wheel; if [ -e /etc/debian_version ]; then admins=sudo; fi; \
+    userdel -r ubuntu 2>/dev/null || true; \
+    useradd -m -s /bin/bash -G "$admins" tester; echo 'tester:tester' | chpasswd; \
+    useradd -m -s /bin/bash guest; echo 'guest:guest' | chpasswd; \
+    echo "%$admins ALL=(ALL:ALL) NOPASSWD: ALL" >"/etc/sudoers.d/$admins"
+# The systemd-run of Debian 12 has no --expand-environment=no.
+RUN if ! systemd-run --help | grep -q -e --expand-environment; then \
+      printf '%s\n' '#!/bin/bash' \
+        'if [[ " $* " == *" --expand-environment=no "* ]]; then' \
+        '  set -- "${@/#--expand-environment=no/--quiet}"; set -- "${@//\$/\$\$}"' \
+        'fi' 'exec /usr/bin/systemd-run "$@"' >/usr/local/bin/systemd-run; \
+      chmod +x /usr/local/bin/systemd-run; \
+    fi
+RUN systemctl mask systemd-networkd.service systemd-resolved.service systemd-udevd.service \
+      systemd-networkd-wait-online.service getty@tty1.service console-getty.service \
+ && systemctl set-default multi-user.target
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

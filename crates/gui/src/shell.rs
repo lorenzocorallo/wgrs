@@ -812,15 +812,18 @@ impl Shell {
                     let scroll = scroll.clone();
                     move |event, window, _| {
                         let page = scroll.bounds().size.height;
+                        let end = scroll.max_offset().y;
                         let distance = match event.keystroke.key.as_str() {
                             "up" => px(-60.),
                             "down" => px(60.),
                             "pageup" => -page,
                             "pagedown" => page,
+                            "home" => -end,
+                            "end" => end,
                             _ => return,
                         };
                         let offset = scroll.offset();
-                        let y = (offset.y - distance).clamp(-scroll.max_offset().y, px(0.));
+                        let y = (offset.y - distance).clamp(-end, px(0.));
                         scroll.set_offset(point(offset.x, y));
                         window.refresh();
                     }

@@ -10,8 +10,8 @@ use gpui_kit::{
 use std::{collections::HashSet, iter, ops::Range};
 use wgrs_core::Hook;
 
-/// Limits per tunnel, the second one in bytes. The service takes less than that, because its password prompt
-/// has only 17 lines, so everything that can be approved is shown in full.
+/// Limits per tunnel, the second one in bytes. The password prompt of the service has room for less, and it
+/// refuses the rest, so everything that can be approved is shown in full.
 const MAX_SHOWN: usize = 20;
 const MAX_LENGTH: usize = 1000;
 

@@ -176,6 +176,8 @@ impl Setup {
                 panel(cx)
                     .relative()
                     .h(ROW * count as f32 + INSET * 2.)
+                    // Half a row says that there are more.
+                    .max_h(ROW * 7.5 + INSET)
                     .min_h(ROW + INSET * 2.)
                     .p(INSET)
                     .on_key_down(cx.listener(Self::on_key))

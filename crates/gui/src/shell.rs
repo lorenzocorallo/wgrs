@@ -20,9 +20,10 @@ use crate::{
     widgets::{LIST_WIDTH, is_narrow, message_page, revive},
 };
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Context, Div, Entity, EntityId, EventEmitter, ExternalPaths,
-    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _,
-    PathPromptOptions, Render, SharedString, StyleRefinement, Styled as _, Subscription, Task, Window,
+    AnyElement, AnyView, App, AppContext as _, Context, Div, DragMoveEvent, Entity, EntityId, EventEmitter,
+    ExternalPaths, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, Keystroke,
+    ParentElement as _, PathPromptOptions, PlatformInput, Render, SharedString, StyleRefinement, Styled as _,
+    Subscription, Task, Window,
     base::Root,
     component::{
         ActiveTheme as _, Disableable as _, IconName, StyledExt as _, WindowExt as _,
@@ -1038,6 +1039,16 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &ImportFiles, window, cx| this.import(Vec::new(), window, cx)))
             .relative()
+            .on_drag_move(|event: &DragMoveEvent<ExternalPaths>, window, cx| {
+                // After a key the toolkit takes nothing for hovered until the mouse moves, and it does not
+                // count this as a move. The files would be ignored.
+                if window.last_input_was_keyboard() {
+                    let moved = PlatformInput::MouseMove(event.event.clone());
+                    window.defer(cx, |window, cx| {
+                        window.dispatch_event(moved, cx);
+                    });
+                }
+            })
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 this.import(files.paths().to_vec(), window, cx);
             }));

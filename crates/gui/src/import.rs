@@ -275,7 +275,7 @@ impl Importer {
             &self.passphrase
         } else if self.is_empty() && self.choosing != Choosing::InDialog {
             &self.path
-        } else if self.from_outside && self.confirm_imports() {
+        } else if self.from_outside {
             return self.preview.focus(window, cx);
         } else {
             return self.confirm.focus(window, cx);
@@ -284,9 +284,9 @@ impl Importer {
     }
 
     /// To be called when the focus did not come to this page because of something that the user did here.
-    /// Then the next key may be meant for something else, and it must not import anything.
+    /// Then the next key may be meant for something else, and it must not confirm anything.
     pub fn leave_confirm(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.confirm.is_focused(window) && self.confirm_imports() {
+        if self.confirm.is_focused(window) && !self.is_empty() {
             self.preview.focus(window, cx);
         }
     }
@@ -301,11 +301,6 @@ impl Importer {
             && self.stored.is_empty()
             && self.locked.is_empty()
             && self.reading == 0
-    }
-
-    /// Whether `confirm` is the button that imports, now or as soon as the files are read.
-    fn confirm_imports(&self) -> bool {
-        !self.is_empty() && !self.is_useless()
     }
 
     /// Whether the user has done anything on this page. Then a click or a key may be meant for that and not

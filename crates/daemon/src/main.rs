@@ -5,6 +5,7 @@
 mod bus;
 mod calls;
 mod counters;
+mod netlink;
 mod polkit;
 mod service;
 mod store;

@@ -3,29 +3,11 @@
 //! The kernel's answer also contains the private key and the preshared keys. They stay in the
 //! receive buffer, which is wiped.
 
-use rustix::{
-    fd::OwnedFd,
-    io::Errno,
-    net::{
-        AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, netlink, recv, send, socket_with,
-        sockopt::{Timeout, set_socket_timeout},
-    },
-};
-use std::{
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
-    time::Duration,
-};
+use crate::netlink::{NLM_F_ACK, NLM_F_DUMP, Netlink, attribute, attributes};
+use rustix::{io::Errno, net::netlink};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use wgrs_common::dbus::{PeerStats, TunnelStats};
 use wgrs_core::PublicKey;
-use zeroize::Zeroizing;
-
-// linux/netlink.h
-const NLMSG_ERROR: u16 = 2;
-const NLMSG_DONE: u16 = 3;
-const NLM_F_REQUEST: u16 = 0x1;
-const NLM_F_ACK: u16 = 0x4;
-const NLM_F_DUMP: u16 = 0x300;
-const NLA_TYPE_MASK: u16 = 0x3fff;
 
 // linux/genetlink.h
 const GENL_ID_CTRL: u16 = 0x10;
@@ -44,29 +26,18 @@ const WGPEER_A_LAST_HANDSHAKE_TIME: u16 = 6;
 const WGPEER_A_RX_BYTES: u16 = 7;
 const WGPEER_A_TX_BYTES: u16 = 8;
 
-/// Netlink message header, then generic netlink header.
-const HEADER: usize = 16;
-const GENERIC_HEADER: usize = 4;
+/// `struct genlmsghdr`
+const HEADER: usize = 4;
 
 pub struct Counters {
-    socket: OwnedFd,
-    buffer: Zeroizing<Vec<u8>>,
+    netlink: Netlink,
     wireguard: u16,
 }
 
 impl Counters {
     /// Fails when the kernel has no WireGuard support loaded.
     pub fn open() -> Result<Self, Errno> {
-        let socket = socket_with(
-            AddressFamily::NETLINK,
-            SocketType::RAW,
-            SocketFlags::CLOEXEC,
-            Some(netlink::GENERIC),
-        )?;
-        // The kernel answers at once. This only makes sure that a surprise cannot hang the daemon.
-        set_socket_timeout(&socket, Timeout::Recv, Some(Duration::from_secs(2)))?;
-        // The kernel never sends more than 32 KiB at a time.
-        let mut counters = Self { socket, buffer: Zeroizing::new(vec![0; 32 * 1024]), wireguard: 0 };
+        let mut counters = Self { netlink: Netlink::open(Some(netlink::GENERIC))?, wireguard: 0 };
         let mut family = None;
         let request = (GENL_ID_CTRL, CTRL_CMD_GETFAMILY, NLM_F_ACK);
         counters.request(request, (CTRL_ATTR_FAMILY_NAME, "wireguard"), |answer| {
@@ -89,42 +60,12 @@ impl Counters {
     fn request(
         &mut self,
         (family, command, flags): (u16, u8, u16),
-        (attribute, value): (u16, &str),
+        (kind, value): (u16, &str),
         mut each: impl FnMut(&[u8]),
     ) -> Result<(), Errno> {
-        let attribute_len = 4 + value.len() + 1;
-        let len = HEADER + GENERIC_HEADER + attribute_len.next_multiple_of(4);
-        let mut request = Vec::with_capacity(len);
-        request.extend((len as u32).to_ne_bytes());
-        request.extend(family.to_ne_bytes());
-        request.extend((NLM_F_REQUEST | flags).to_ne_bytes());
-        request.extend([0; 8]); // sequence and port: one request at a time on our own socket
-        request.extend([command, 1, 0, 0]);
-        request.extend((attribute_len as u16).to_ne_bytes());
-        request.extend(attribute.to_ne_bytes());
-        request.extend(value.as_bytes());
-        request.resize(len, 0);
-        send(&self.socket, &request, SendFlags::empty())?;
-
-        loop {
-            let (_, len) = recv(&self.socket, self.buffer.as_mut_slice(), RecvFlags::TRUNC)?;
-            let mut rest = self.buffer.get(..len).ok_or(Errno::MSGSIZE)?;
-            while !rest.is_empty() {
-                let header = rest.first_chunk::<HEADER>().ok_or(Errno::BADMSG)?;
-                let len = u32::from_ne_bytes([header[0], header[1], header[2], header[3]]) as usize;
-                let payload = rest.get(HEADER..len).ok_or(Errno::BADMSG)?;
-                match u16::from_ne_bytes([header[4], header[5]]) {
-                    NLMSG_DONE => return Ok(()),
-                    // Error 0 is the acknowledgement.
-                    NLMSG_ERROR => {
-                        let error = payload.first_chunk().map_or(0, |code| i32::from_ne_bytes(*code));
-                        return if error == 0 { Ok(()) } else { Err(Errno::from_raw_os_error(-error)) };
-                    }
-                    _ => each(payload.get(GENERIC_HEADER..).ok_or(Errno::BADMSG)?),
-                }
-                rest = rest.get(len.next_multiple_of(4)..).unwrap_or_default();
-            }
-        }
+        let value = attribute(kind, &[value.as_bytes(), &[0]].concat());
+        let payload = [&[command, 1, 0, 0], &value[..]].concat();
+        self.netlink.request(family, flags, &payload, |answer| each(answer.get(HEADER..).unwrap_or_default()))
     }
 }
 
@@ -185,30 +126,9 @@ fn endpoint(value: &[u8]) -> Option<SocketAddr> {
     }
 }
 
-/// Splits netlink attributes. Stops at the first malformed one.
-fn attributes(mut bytes: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
-    std::iter::from_fn(move || {
-        let header = bytes.first_chunk::<4>()?;
-        let len = usize::from(u16::from_ne_bytes([header[0], header[1]]));
-        let kind = u16::from_ne_bytes([header[2], header[3]]) & NLA_TYPE_MASK;
-        let value = bytes.get(4..len)?;
-        bytes = bytes.get(len.next_multiple_of(4)..).unwrap_or_default();
-        Some((kind, value))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn attribute(kind: u16, value: &[u8]) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend((4 + value.len() as u16).to_ne_bytes());
-        out.extend(kind.to_ne_bytes());
-        out.extend(value);
-        out.resize(out.len().next_multiple_of(4), 0);
-        out
-    }
 
     #[test]
     fn joins_a_peer_that_was_split_between_messages() {
@@ -237,14 +157,5 @@ mod tests {
         assert_eq!(stats.peers.iter().map(|p| p.received).collect::<Vec<_>>(), [u64::MAX, 5]);
         assert_eq!(stats.peers[0].endpoint, "192.0.2.1:51820");
         assert_eq!(stats.peers[0].last_handshake, 7);
-    }
-
-    #[test]
-    fn survives_truncated_attributes() {
-        let whole = attribute(1, &[1; 9]);
-        for len in 0..whole.len() {
-            let _ = attributes(&whole[..len]).count();
-        }
-        assert_eq!(attributes(&[3, 0, 1, 0, 0, 0, 0, 0]).count(), 0);
     }
 }

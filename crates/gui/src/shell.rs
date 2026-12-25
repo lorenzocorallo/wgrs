@@ -897,6 +897,10 @@ impl Shell {
                         list.select(selection, window, cx);
                     });
                 }
+                if refused.is_empty() && matches!(self.pages.last(), Some((Page::Setup(_), _))) {
+                    // It lists them, and the message would be over its buttons.
+                    return;
+                }
                 let shown: Vec<_> = names.iter().take(5).map(SharedString::as_str).collect();
                 let more = if names.len() > shown.len() { ", …" } else { "" };
                 let text = format!("{}{more}", shown.join(", "));

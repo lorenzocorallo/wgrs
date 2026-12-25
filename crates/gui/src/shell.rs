@@ -3,6 +3,7 @@
 
 use crate::{
     actions::*,
+    backend::Failure,
     cli::Request,
     details::{Details, DetailsEvent},
     editor::{Editor, EditorEvent, Stored},
@@ -572,7 +573,9 @@ impl Shell {
         let Some((editor, _)) = &self.editor else { return };
         let is_new = editor.read(cx).is_new();
         // What was clicked may have taken the focus, for example the list. A space would then connect a tunnel.
-        if let Some(text) = editor.read(cx).typing_elsewhere(window, cx) {
+        if self.pages.is_empty()
+            && let Some(text) = editor.read(cx).typing_elsewhere(window, cx)
+        {
             self.editing = Some(text);
             self.refocus = true;
         }
@@ -697,8 +700,10 @@ impl Shell {
                     Ok(stored) => this.open_editor(Some(stored), window, cx),
                     Err(failure) => {
                         this.notify(Notice::new(format!("Could not open {name}"), &failure), window, cx);
-                        // Maybe it is gone.
-                        this.store.update(cx, |store, cx| store.refresh(cx));
+                        if let Failure::Other(_) = failure {
+                            // Maybe it is gone.
+                            this.store.update(cx, |store, cx| store.refresh(cx));
+                        }
                     }
                 }
             });

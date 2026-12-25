@@ -51,6 +51,11 @@ The package starts the agent with every graphical session. It exits at once for 
 completed the setup or do not want the icon. Whoever changes the settings tells it with `Reload` on
 the session bus.
 
+**The window loads only the drivers it needs.** GPUI starts Vulkan and OpenGL and then draws with one of them.
+The other stays in memory, about 20 MB with Mesa. So `wgrs` starts itself once more with the variables that hide
+OpenGL and the Vulkan drivers without a GPU. If no window opens like that, it starts with all of them. With
+`WGRS_ALL_DRIVERS=1` it does so at once.
+
 **One window per session.** The first `wgrs` owns a name on the session bus. Later ones hand over
 their files before they load the GPU driver. A Wayland client cannot raise its window or fetch it from
 another workspace, so the first process then moves its content into a new window. Files that arrive

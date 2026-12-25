@@ -6,6 +6,7 @@ mod cli;
 mod commands;
 mod config_text;
 mod details;
+mod drivers;
 mod editor;
 mod export;
 mod format;
@@ -45,6 +46,7 @@ fn main() -> ExitCode {
         Ok(request) => request,
         Err(done) => return done,
     };
+    drivers::only_vulkan();
     // The window handles private keys and passphrases, which a crash must not write to the disk.
     let core = Rlimit { current: Some(0), ..getrlimit(Resource::Core) };
     setrlimit(Resource::Core, core).expect("everybody may lower a limit");

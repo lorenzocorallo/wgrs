@@ -2,6 +2,7 @@
 
 use crate::{
     cli::Request,
+    drivers,
     frame::{self, Frame},
     instance::{Incoming, Primary},
     preferences::Preferences,
@@ -25,7 +26,10 @@ pub fn run(request: Request, settings: Settings, primary: Primary, cx: &mut App)
         let Primary { mut requests, _connection } = primary;
         let (mut window, shell) = match opening.await {
             Ok((window, frame)) => (window, frame.read_with(cx, |frame, _| frame.shell().clone())),
-            Err(error) => fail(error),
+            Err(error) => {
+                drivers::all();
+                fail(error)
+            }
         };
         while let Some(Incoming { request, accepted }) = requests.next().await {
             // An error means that the window was closed and the process is about to end. Then nobody

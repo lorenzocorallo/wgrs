@@ -41,7 +41,7 @@ done
 # The archive is a checkout with everything that install.sh installs.
 STAGE=$work/wgrs
 install -D -t "$STAGE/target/release" -- "${binaries[@]}"
-cp -R --parents -- packaging/{install.sh,system,user} assets/icon{,-symbolic}.svg LICENSE README.md "$STAGE"
+cp -R --parents -- packaging/{install.sh,system,user} assets/{icon{,-symbolic}.svg,fonts/OFL.txt} LICENSE README.md "$STAGE"
 cp -- "$licenses" "$STAGE"
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" --mode=u=rwX,go=rX \
   -C "$work" -c wgrs | gzip -9n >"$output/wgrs-x86_64.tar.gz"

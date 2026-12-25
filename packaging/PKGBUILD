@@ -8,7 +8,7 @@ pkgrel=1
 pkgdesc='Fast WireGuard client with a tray icon for Wayland desktops'
 arch=(x86_64)
 url=https://github.com/lorenzocorallo/wgrs
-license=(GPL-3.0-only)
+license=(GPL-3.0-only OFL-1.1)
 depends=(
   dbus
   fontconfig

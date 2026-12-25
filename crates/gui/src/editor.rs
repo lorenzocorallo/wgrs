@@ -18,7 +18,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
     base::input::{Position, Rope, RopeExt as _},
     component::{
-        ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{
@@ -446,6 +446,15 @@ impl Editor {
         }
         self.message = None;
         let text = self.text.read(cx).text().clone();
+        // The last check may be older than the last keystroke. This comes before anything makes the text
+        // read-only, because then the toolkit forgets what can be undone.
+        let checked = check(&Zeroizing::new(text.to_string()));
+        if checked.errors > 0 {
+            self.apply_check(checked, cx);
+            let first = self.checked.problems.iter().position(|p| p.severity == Severity::Error);
+            self.jump_to(first.unwrap_or(0), window, cx);
+            return;
+        }
         let original = self.original.1.clone();
         let name = self.name.read(cx).value();
         let (replaces, etag) = match &self.stored {
@@ -458,28 +467,13 @@ impl Editor {
             store.backend.clone()
         });
         let task = cx.spawn_in(window, async move |this, cx| {
-            // The last check may be older than the last keystroke.
-            let (checked, mut config, has_effect) = cx
+            let (mut config, has_effect) = cx
                 .background_spawn(async move {
                     let text = Zeroizing::new(text.to_string());
                     let has_effect = wgrs_core::parse(&text).config != wgrs_core::parse(&original).config;
-                    (check(&text), config::normalize(&text), has_effect)
+                    (config::normalize(&text), has_effect)
                 })
                 .await;
-            if checked.errors > 0 {
-                let _ = this.update(cx, |this, cx| {
-                    this.stop_working(cx);
-                    this.apply_check(checked, cx);
-                });
-                let _ = this.update_in(cx, |this, window, cx| {
-                    if window.has_active_dialog(cx) {
-                        return;
-                    }
-                    let first = this.checked.problems.iter().position(|p| p.severity == Severity::Error);
-                    this.jump_to(first.unwrap_or(0), window, cx);
-                });
-                return;
-            }
             let config = mem::take(&mut *config);
             let request = SaveRequest { name: name.to_string(), config, replaces, etag, reconnect };
             let Ok(call) = this.update(cx, |_, cx| save(request, overwrite, &backend, cx)) else { return };

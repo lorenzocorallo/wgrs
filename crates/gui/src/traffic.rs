@@ -14,6 +14,8 @@ use crate::theme::live;
 
 /// Readings further apart than this (the window was hidden in between) say nothing about now.
 const MAX_GAP: Duration = Duration::from_secs(4);
+/// Between readings that are closer together (somebody chose another tunnel), the rate would be mostly chance.
+const MIN_GAP: Duration = Duration::from_millis(500);
 /// What the chart shows.
 const PAST: Duration = Duration::from_secs(60);
 /// The least that fills the chart, in bytes per second. An idle tunnel is a calm line.
@@ -42,6 +44,10 @@ pub struct Traffic {
 impl Traffic {
     /// `is_new` means that it just connected, so that everything starts at zero.
     pub fn new(stats: TunnelStats, at: Instant, previous: Option<Self>, is_new: bool) -> Self {
+        let previous = match previous {
+            Some(previous) if at.duration_since(previous.at) < MIN_GAP => return previous,
+            previous => previous,
+        };
         let last_handshake = stats.peers.iter().map(|peer| peer.last_handshake).max().unwrap_or(0);
         let total = Transfer {
             received: stats.peers.iter().map(|peer| peer.received).sum(),
@@ -49,7 +55,7 @@ impl Traffic {
         };
         let rate = previous.as_ref().and_then(|previous| {
             let elapsed = at.duration_since(previous.at);
-            if elapsed.is_zero() || elapsed > MAX_GAP {
+            if elapsed > MAX_GAP {
                 return None;
             }
             let (mut received, mut sent) = (0, 0);

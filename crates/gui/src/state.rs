@@ -213,8 +213,10 @@ impl Store {
         self.failures.get(name)
     }
 
-    pub fn connected(&self) -> Vec<SharedString> {
-        self.shown.iter().filter(|tunnel| tunnel.info.active).map(|tunnel| tunnel.name.clone()).collect()
+    /// Those that are up or coming up, without the hidden ones.
+    pub fn switched_on(&self) -> Vec<SharedString> {
+        let on = self.shown.iter().filter(|tunnel| self.phase(tunnel).is_on());
+        on.map(|tunnel| tunnel.name.clone()).collect()
     }
 
     pub fn is_listing(&self) -> bool {

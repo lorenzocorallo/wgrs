@@ -365,21 +365,20 @@ impl TunnelList {
 
         let store = self.store.read(cx);
         let total = store.tunnels().len();
-        let connected = store.connected();
-        let text = match connected.len() {
+        let connected = store.tunnels().iter().filter(|tunnel| tunnel.info.active).count();
+        let any_on = !store.switched_on().is_empty();
+        let text = match connected {
             0 if total == 0 => String::new(),
+            0 if any_on => "Connecting…".into(),
             0 => "None connected".into(),
             count => format!("{count} of {total} connected"),
         };
         footer
             .child(div().flex_1().truncate().child(text))
-            .when(!connected.is_empty(), |footer| {
+            .when(any_on, |footer| {
                 footer.child(Button::new("disconnect-all").ghost().small().label("Disconnect all").on_click(
                     cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |store, cx| {
-                            let connected = store.connected();
-                            store.set_active(connected, false, cx);
-                        });
+                        this.store.update(cx, |store, cx| store.set_active(store.switched_on(), false, cx));
                     }),
                 ))
             })

@@ -4,6 +4,7 @@
 //! terminal. The interface is the truth, the unit is only the means.
 
 use crate::{
+    counters::Counters,
     store,
     systemd::{self, Systemd, UnitState, error_text},
 };
@@ -19,7 +20,7 @@ use std::{
     time::Duration,
 };
 use wgrs_common::{dbus::CANCELLED, links};
-use wgrs_core::TunnelName;
+use wgrs_core::{TunnelName, parse};
 
 /// How long the interface may take to come up. `wg-quick@.service` retries forever when a host name
 /// does not resolve.
@@ -31,6 +32,9 @@ pub struct Tunnels {
     /// Held while a full-tunnel config comes up. `wg-quick` picks a free routing table without
     /// locking, so two of them at the same time can pick the same one.
     full_tunnel: Mutex<()>,
+    /// Held while a full tunnel goes down. `wg-quick` deletes the routing rules of all full tunnels in a
+    /// loop, and fails when somebody else is faster. Not the lock above, because connecting can take long.
+    rules: Mutex<()>,
     /// What this process is bringing up, and would give up on. `None` once it leaves.
     starting: RefCell<Option<BTreeSet<TunnelName>>>,
 }
@@ -68,6 +72,18 @@ fn is_active(name: &TunnelName) -> bool {
     links::active().is_ok_and(|active| active.contains(name.as_str()))
 }
 
+/// Whether the config makes `wg-quick` send everything through the tunnel, with its routing rules.
+fn is_full_tunnel(name: &TunnelName) -> bool {
+    match store::read(name) {
+        Ok(stored) => {
+            let parsed = parse(&stored.text);
+            !parsed.is_valid() || parsed.config.is_full_tunnel()
+        }
+        // wg-quick may still be able to use it, and then it could be one.
+        Err(_) => true,
+    }
+}
+
 impl Slot {
     fn interrupt(&self) {
         self.interruptions.set(self.interruptions.get() + 1);
@@ -88,6 +104,7 @@ impl Tunnels {
             systemd,
             slots: RefCell::default(),
             full_tunnel: Mutex::new(()),
+            rules: Mutex::new(()),
             starting: RefCell::new(Some(BTreeSet::new())),
         }
     }
@@ -119,15 +136,7 @@ impl Tunnels {
 
     pub async fn connect(&self, name: &TunnelName, turn: &Turn) -> Result<(), String> {
         let unit = systemd::unit(name);
-        let full_tunnel = match store::read(name) {
-            Ok(stored) => {
-                let parsed = wgrs_core::parse(&stored.text);
-                !parsed.is_valid() || parsed.config.is_full_tunnel()
-            }
-            // wg-quick may still be able to use it, and then it could be one.
-            Err(_) => true,
-        };
-        let _alone = if full_tunnel {
+        let _alone = if is_full_tunnel(name) {
             let interrupted = async {
                 turn.slot.interrupted(turn.interruptions).await;
                 Err(self.cancelled())
@@ -222,11 +231,25 @@ impl Tunnels {
     }
 
     pub async fn disconnect(&self, name: &TunnelName, _turn: &Turn) -> Result<(), String> {
+        // The config may be another one than when the tunnel came up.
+        let routes_everything =
+            || Counters::open().is_ok_and(|mut c| c.default_route_mark(name.as_str()).is_some());
+        if !is_full_tunnel(name) && !routes_everything() {
+            return self.keep_disconnecting(name).await;
+        }
+        let _alone = self.rules.lock().await;
+        self.keep_disconnecting(name).await
+    }
+
+    async fn keep_disconnecting(&self, name: &TunnelName) -> Result<(), String> {
         for _ in 0..5 {
             match self.try_disconnect(name).await {
                 // While other interfaces come and go, `wg` can miss one when it lists them, and
                 // then `wg-quick down` gives up before it has done anything.
                 Err(e) if e.contains("is not a WireGuard interface") => {}
+                // A `wg-quick` that is not under our control deleted the same rules, for example an
+                // `up` that failed. Without its rules, the tunnel looks connected but is not used.
+                Err(e) if e.contains("RTNETLINK answers: No such file or directory") => {}
                 result => return result,
             }
         }

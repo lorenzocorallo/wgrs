@@ -289,6 +289,15 @@ is 'reconnecting often is no problem for systemd' '' "$(disconnect p1)$(connect 
 is 'deleting active tunnels at the same time' true "$(call tester DeleteTunnels as 6 "${names[@]}" | jq 'all(.[1] == "")')"
 is 'takes them down' '' "$(wg show interfaces)"
 
+section 'Several full tunnels'
+everything='0.0.0.0/0, ::/0'
+names=(full1 full2 full3 full4 full5)
+for i in 1 2 3 4 5; do save tester "full$i" "$(config "10.10.$i.1/32, fd10:$i::1/128" "$everything")" >/dev/null; done
+is 'connecting five' true "$(call tester SetActive asb 5 "${names[@]}" true | jq 'all(.[1] == "")')"
+is 'and disconnecting them at once' true "$(call tester SetActive asb 5 "${names[@]}" false | jq 'all(.[1] == "")')"
+is 'takes all of them down' '' "$(wg show interfaces)"
+call tester DeleteTunnels as 5 "${names[@]}" >/dev/null
+
 section 'Changes made in a terminal'
 yes 'wg-quick up' wg-quick up near
 is 'is seen' true "$(active near)"

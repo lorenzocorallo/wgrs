@@ -19,12 +19,15 @@ const CTRL_ATTR_FAMILY_NAME: u16 = 2;
 const WG_CMD_GET_DEVICE: u8 = 0;
 const WGDEVICE_A_IFNAME: u16 = 2;
 const WGDEVICE_A_LISTEN_PORT: u16 = 6;
+const WGDEVICE_A_FWMARK: u16 = 7;
 const WGDEVICE_A_PEERS: u16 = 8;
 const WGPEER_A_PUBLIC_KEY: u16 = 1;
 const WGPEER_A_ENDPOINT: u16 = 4;
 const WGPEER_A_LAST_HANDSHAKE_TIME: u16 = 6;
 const WGPEER_A_RX_BYTES: u16 = 7;
 const WGPEER_A_TX_BYTES: u16 = 8;
+const WGPEER_A_ALLOWEDIPS: u16 = 9;
+const WGALLOWEDIP_A_CIDR_MASK: u16 = 3;
 
 /// `struct genlmsghdr`
 const HEADER: usize = 4;
@@ -51,9 +54,29 @@ impl Counters {
 
     pub fn read(&mut self, interface: &str) -> Result<TunnelStats, Errno> {
         let mut stats = TunnelStats { name: interface.to_owned(), ..Default::default() };
-        let request = (self.wireguard, WG_CMD_GET_DEVICE, NLM_F_DUMP);
-        self.request(request, (WGDEVICE_A_IFNAME, interface), |answer| add_device(&mut stats, answer))?;
+        self.device(interface, |answer| add_device(&mut stats, answer))?;
         Ok(stats)
+    }
+
+    /// The firewall mark of an interface that has a default route among its allowed IPs. These are the
+    /// interfaces for which `wg-quick` makes routing rules, unless the config says `Table`.
+    pub fn default_route_mark(&mut self, interface: &str) -> Option<u32> {
+        let (mut mark, mut default_route) = (None, false);
+        let device = self.device(interface, |answer| {
+            for (kind, value) in attributes(answer) {
+                match kind {
+                    WGDEVICE_A_FWMARK => mark = value.try_into().map(u32::from_ne_bytes).ok(),
+                    WGDEVICE_A_PEERS => default_route |= has_default_route(value),
+                    _ => {}
+                }
+            }
+        });
+        device.ok()?;
+        mark.filter(|mark| *mark != 0 && default_route)
+    }
+
+    fn device(&mut self, interface: &str, each: impl FnMut(&[u8])) -> Result<(), Errno> {
+        self.request((self.wireguard, WG_CMD_GET_DEVICE, NLM_F_DUMP), (WGDEVICE_A_IFNAME, interface), each)
     }
 
     /// Sends one request and passes the attributes of every message in the answer to `each`.
@@ -67,6 +90,12 @@ impl Counters {
         let payload = [&[command, 1, 0, 0], &value[..]].concat();
         self.netlink.request(family, flags, &payload, |answer| each(answer.get(HEADER..).unwrap_or_default()))
     }
+}
+
+fn has_default_route(peers: &[u8]) -> bool {
+    let peers = attributes(peers).flat_map(|(_, peer)| attributes(peer));
+    let ips = peers.filter(|(kind, _)| *kind == WGPEER_A_ALLOWEDIPS).flat_map(|(_, ips)| attributes(ips));
+    ips.flat_map(|(_, ip)| attributes(ip)).any(|part| part == (WGALLOWEDIP_A_CIDR_MASK, &[0]))
 }
 
 /// Adds one message of a device dump. A device with many peers needs several messages, and a peer

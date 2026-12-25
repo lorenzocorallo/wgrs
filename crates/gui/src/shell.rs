@@ -1026,7 +1026,7 @@ fn drop_hint(cx: &App) -> Div {
         .bg(theme.background.opacity(0.85))
         .text_base()
         .font_semibold()
-        .child("Drop the files to import them")
+        .child("Drop the files to open them")
         .invisible()
         .drag_over::<ExternalPaths>(|hint, _, _, _| hint.visible())
 }

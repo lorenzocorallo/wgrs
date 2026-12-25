@@ -70,8 +70,10 @@ Each call is authorised through polkit for the *calling bus connection*:
 | --- | --- | --- | --- |
 | `…wgrs.status` | list tunnels, counters; no secrets | yes | no: these calls run in the background and never prompt |
 | `…wgrs.control` | connect, disconnect | yes | administrator password |
-| `…wgrs.manage` | read configs with keys, create, edit, delete, autostart | `wheel`: yes, otherwise administrator password | administrator password |
+| `…wgrs.manage` | read configs with keys, create, edit, delete, autostart | administrators: yes, others: administrator password | administrator password |
 | `…wgrs.hooks` | store commands that run as root | administrator password, every time | administrator password, every time |
+
+Administrators are the members of `wheel`, on Debian and Ubuntu of `sudo`.
 
 This is why no password is needed in daily use, and also why there is one exception.
 `PreUp`, `PostUp`, `PreDown` and `PostDown` are executed by `wg-quick` as root. If they could be
@@ -98,7 +100,7 @@ hyprpolkitagent 0.2.0 shows at most the first 120 characters, often only the num
 cannot know which agent runs. So the window shows the commands in full before it imports a tunnel, and a
 prompt that appears without having asked for it in the window has to be refused.
 
-A program running in the session of a `wheel` user can therefore read tunnel keys and redirect
+A program running in the session of an administrator can therefore read tunnel keys and redirect
 traffic, as it can with NetworkManager's defaults, but it cannot become root.
 
 Rules for the daemon:
@@ -138,3 +140,20 @@ An export is a zip file with one `NAME.conf` per tunnel, which the official Wire
 Android, iOS, macOS and Windows can import, and the other way round. With a passphrase it is
 encrypted with [age](https://age-encryption.org) (`.zip.age`), so it can be opened without wgrs:
 `age -d tunnels.zip.age > tunnels.zip`.
+
+## Packages
+
+`packaging/install.sh` has the only list of the installed files, and adapts them to the distribution: Arch
+keeps programs of this kind in `/usr/lib`, the others in `/usr/libexec`. On Fedora this decides whether
+SELinux lets `wgrsd` leave the domain of systemd. The PKGBUILD calls it, and `packaging/package.sh` makes the
+`.deb`, the `.rpm`, the package for Arch and an archive for all others from it. All contain the same binaries,
+built on Debian 12, because glibc is compatible with newer versions of itself, but not with older ones.
+
+An installation, upgrade or removal never touches a tunnel, because each is a `wg-quick@` unit of its own. The
+service is stopped, and D-Bus starts the new one with the next call. The tray is restarted in the running
+sessions.
+
+CI installs, upgrades and removes the packages on every supported distribution (`testbed/test-package`). Then,
+for commits on `main`, `packaging/publish.sh` replaces the pre-release `preview` on GitHub, which `install.sh`
+downloads from. The version has the number of commits, so a later build is an upgrade.
+`testbed/test-daemon BASE PACKAGES` runs the tests of the service against a package.

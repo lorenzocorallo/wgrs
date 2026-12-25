@@ -9,7 +9,7 @@ wgrs asks for a password only when it matters.
 | Store commands that run as root | password, every time | administrator password, every time |
 
 This is for somebody who sits at the computer. Over SSH, every action needs a password, and the list of tunnels is
-not shown. An administrator is whoever may use `sudo` or `su` on your distribution: members of `wheel` on Arch Linux
+not shown, unless you [allow it](command-line.md#over-ssh). An administrator is whoever may use `sudo` or `su` on your distribution: members of `wheel` on Arch Linux
 and Fedora, of `sudo` on Ubuntu and Debian.
 
 ## Commands that run as root

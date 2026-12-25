@@ -17,6 +17,9 @@ wgrs-backup = { path = "crates/backup" }
 age = { version = "0.13", default-features = false }
 anyhow = "1"
 async-io = "2"
+# These two are a part of zbus.
+async-process = "2"
+async-signal = "0.2"
 base64ct = { version = "1.8", features = ["alloc"] }
 curve25519-dalek = { version = "5.1", default-features = false, features = ["zeroize"] }
 futures = "0.3"

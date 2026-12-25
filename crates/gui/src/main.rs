@@ -34,16 +34,16 @@ use std::{env, os::unix::net::UnixStream, path::PathBuf, process::ExitCode};
 use wgrs_common::settings::Settings;
 
 fn main() -> ExitCode {
-    let request = match cli::parse(env::args_os().skip(1)) {
-        Ok(cli::Command::Open(request)) => request,
-        Ok(cli::Command::Print(text)) => {
-            print!("{text}");
-            return ExitCode::SUCCESS;
-        }
+    let command = match cli::parse(env::args_os().skip(1)) {
+        Ok(command) => command,
         Err(error) => {
             eprintln!("wgrs: {error}");
             return ExitCode::from(2);
         }
+    };
+    let request = match command.run() {
+        Ok(request) => request,
+        Err(done) => return done,
     };
     // The window handles private keys and passphrases, which a crash must not write to the disk.
     let core = Rlimit { current: Some(0), ..getrlimit(Resource::Core) };

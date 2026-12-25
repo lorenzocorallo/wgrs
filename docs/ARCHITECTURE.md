@@ -22,7 +22,7 @@ Three processes, one privilege boundary:
 | `crates/backup` | library | Tunnel archives: zip, optionally encrypted with age |
 | `crates/daemon` | `wgrsd` | The only code that runs as root |
 | `crates/tray` | `wgrs-tray` | Tray icon and menu |
-| `crates/gui` | `wgrs` | The window |
+| `crates/gui` | `wgrs` | The window and the command line |
 
 ## Decisions
 
@@ -56,6 +56,14 @@ their files before they load the GPU driver. A Wayland client cannot raise its w
 another workspace, so the first process then moves its content into a new window. Files that arrive
 this way are only shown. The button that imports them does not get the focus, because whoever is typing
 at that moment must not confirm anything.
+
+**The command line is a part of `wgrs`.** It is another unprivileged caller of the service and leaves before the
+toolkit is loaded. It never lets polkit open a prompt, because a script would wait for an answer from a desktop where
+nobody is looking. The commands that run through `wgrs run` with the same tunnel share a file lock in the runtime
+directory, so that the last one disconnects it. The file says which interfaces, by their index, were made for a command,
+and which somebody wants to keep with `wgrs up`. All others belong to the window, the tray or the system, and stay. Every
+user has a runtime directory of their own, so users do not notice the commands of each other, and a `sudo wgrs up` while
+a command runs does not count.
 
 **No polling at rest.** Processes learn about interfaces coming and going from the kernel
 (`wgrs_common::links`). Traffic counters are only read while a window is visible, a tunnel is active,
@@ -135,8 +143,9 @@ it down by hand. Connecting then starts from scratch: stop first, then start. Tu
 disconnected.
 
 `wg-quick@.service` waits forever for a DNS name that does not resolve. The daemon gives up after a
-deadline, stops the unit and returns the relevant lines of its log. Disconnecting a tunnel cancels an
-attempt that is still in progress.
+deadline, stops the unit and returns the relevant lines of its log. Once the interface is up, `wg-quick` gets ten
+more minutes, because it can have thousands of routes to add. Disconnecting a tunnel cancels an attempt that is
+still in progress.
 
 Two configs with a default route cannot come up at the same moment, because `wg-quick` looks for a
 free routing table without locking. The daemon serialises those and runs all others in parallel.

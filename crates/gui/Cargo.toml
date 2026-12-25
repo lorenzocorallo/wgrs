@@ -13,6 +13,8 @@ driver = ["gpui-kit/driver"]
 
 [dependencies]
 anyhow.workspace = true
+async-process.workspace = true
+async-signal.workspace = true
 # Not used directly. zbus runs blocking calls on its threads, which since 1.7.0 never end when idle but wake
 # up twice a second instead.
 blocking = ">=1.6, <1.7"
@@ -20,7 +22,7 @@ futures.workspace = true
 gpui-kit.workspace = true
 jiff.workspace = true
 lsp-types.workspace = true
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["process", "termios"] }
 serde_json.workspace = true
 wgrs-backup.workspace = true
 wgrs-common.workspace = true

@@ -31,6 +31,8 @@ in `/etc/wireguard`, and if you remove it, they keep working as before.
   window to add more.
 - **An editor that helps.** It checks the config while you type and says what is wrong, and where.
 - **Easy to move.** Back up all tunnels into one encrypted file, and import it on the next computer.
+- **Ready for scripts and agents.** `wgrs run office ssh build.office.lan` connects a tunnel for as long as a
+  [command](docs/command-line.md) needs it.
 - **Light.** Close the window and only the tray icon stays, with about 4 MB of memory and no work to do.
 - **Open.** Free software under the GPL. The part that runs as root is small and [documented](docs/ARCHITECTURE.md).
 
@@ -81,6 +83,7 @@ On Hyprland or sway, look at [Desktops](docs/desktops.md) for the tray icon and 
 ## Documentation
 
 - [Desktops](docs/desktops.md)
+- [Command line](docs/command-line.md)
 - [Permissions](docs/permissions.md)
 - [Backups](docs/backups.md)
 - [Troubleshooting](docs/troubleshooting.md)

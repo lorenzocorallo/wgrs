@@ -105,7 +105,60 @@ is 'an administrator needs no password to create a tunnel' '{"type":"s"' "$(call
 is 'others do' 'Call failed: administrator authentication is needed' "$(call guest SaveTunnel '(ssssb)' test2 "$(config)" '' '' false)"
 is 'it connects' '{"type":"a(ss)","data":[[["test",""]]]}' "$(call tester SetActive asb 1 test true)"
 index=$(cat /sys/class/net/test/ifindex)
+is 'the command line lists it' '[["test",true,null]]' \
+  "$(as tester wgrs list --json | jq -c 'map([.name, .connected, .last_handshake])')"
+is 'a command that uses it leaves it connected' "7 $index" \
+  "$(as tester wgrs run test sh -c 'exit 7'; echo "$? $(cat /sys/class/net/test/ifindex)")"
 no 'the tray runs, without a new login' test "$(tray)" = 0
+
+printf 'Command line\n'
+up() { [[ -e /sys/class/net/$1 ]]; }
+until_true() { local i; for ((i = 0; i < 100; i++)); do "$@" && return; sleep 0.1; done; return 1; }
+is 'an administrator adds another tunnel' '{"type":"s"' \
+  "$(call tester SaveTunnel '(ssssb)' other "$(config | sed s/10.99/10.98/)" '' '' false | cut -d, -f1)"
+yes 'up connects' as tester wgrs up other
+yes 'it is connected' up other
+yes 'down disconnects' as tester wgrs down other
+no 'it is disconnected' up other
+is 'run connects while the command runs' "$(printf 'other\n3')" \
+  "$(as tester wgrs run other sh -c 'ls /sys/class/net | grep other; exit 3'; echo $?)"
+no 'and disconnects afterwards' up other
+as tester wgrs run other sleep 2 & first=$!
+until_true up other
+as tester wgrs run other sleep 4 & second=$!
+wait $first
+yes 'it stays connected while another command needs it' up other
+wait $second
+no 'and no longer' up other
+as tester wgrs run other sleep 60 & first=$!
+until_true up other; sleep 1
+yes 'it can be interrupted' pkill -TERM -x wgrs
+ended=0; wait $first || ended=$?
+is 'and ends like the command' 143 "$ended"
+no 'the tunnel is disconnected then, too' up other
+as tester wgrs run other sleep 3 & first=$!
+until_true up other; sleep 1
+yes 'up during a command' as tester wgrs up other
+wait $first
+yes 'keeps it connected' up other
+yes 'until it is disconnected' as tester wgrs down other
+printf '[Interface]\nPrivateKey = %s\nAddress = 10.97.0.1/24\nPostUp = sleep 2\n' "$key" >/etc/wireguard/slow.conf
+as tester busctl -q --allow-interactive-authorization=no call $service /io/github/lorenzocorallo/Wgrs1 $service \
+  SetActive asb 1 slow true & first=$!
+until_true up slow
+yes 'a command uses a tunnel that the window is connecting' as tester wgrs run slow true
+wait $first
+yes 'and leaves it connected' up slow
+yes 'until that is disconnected' as tester wgrs down slow
+rm /etc/wireguard/slow.conf
+is 'a tunnel that does not exist' 125 "$(as tester wgrs run nothing true 2>/dev/null; echo $?)"
+is 'a command that does not exist' 127 "$(as tester wgrs run other /nothing 2>/dev/null; echo $?)"
+no 'does not leave a tunnel behind' up other
+is 'a word that is no command' 2 "$(as tester wgrs status 2>/dev/null; echo $?)"
+no 'others may not connect' as guest wgrs up other
+no 'or see the tunnels' as guest wgrs list
+yes 'root may' wgrs up other
+wgrs down other >/dev/null
 
 printf 'Upgrade\n'
 pid=$(systemctl show -P MainPID wgrsd)

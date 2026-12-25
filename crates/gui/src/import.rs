@@ -125,8 +125,10 @@ fn unreadable(file: &str, error: &Error) -> Loaded {
 /// How a file got onto the page.
 #[derive(Clone, Copy, PartialEq)]
 enum Origin {
-    /// The user chose it here.
+    /// The user chose it here in the file dialog.
     Chosen,
+    /// The user typed its path here.
+    Typed,
     /// Another process sent it, or it was dropped on the window.
     Outside,
     /// The same, but there was something on the page before.
@@ -153,6 +155,8 @@ pub struct Importer {
     store: Entity<Store>,
     choosing: Choosing,
     path: Entity<InputState>,
+    /// Why the file at the typed path is of no use.
+    path_error: Option<SharedString>,
     /// Its file dialog is open.
     asking: bool,
     /// Files being read, or one being decrypted.
@@ -197,16 +201,20 @@ impl Importer {
         let subscriptions = [
             // Tunnels that come and go decide about the names.
             cx.observe(&store, |this, _, cx| this.update_names(cx)),
-            cx.subscribe(&path, |this, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.read_typed(cx);
+            cx.subscribe(&path, |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Change if this.path_error.is_some() => {
+                    this.path_error = None;
+                    cx.notify();
                 }
+                InputEvent::PressEnter { .. } => this.read_typed(cx),
+                _ => {}
             }),
         ];
         Self {
             store,
             choosing: Choosing::InDialog,
             path,
+            path_error: None,
             asking: false,
             reading: 0,
             locked: Vec::new(),
@@ -261,13 +269,13 @@ impl Importer {
     pub fn enter(&self, window: &mut Window, cx: &mut Context<Self>) {
         let input = if let Some(file) = self.locked.first() {
             let is_typing = self.passphrase.focus_handle(cx).is_focused(window);
-            if file.origin != Origin::Chosen && !is_typing {
+            if matches!(file.origin, Origin::Outside | Origin::Added) && !is_typing {
                 return self.preview.focus(window, cx);
             }
             &self.passphrase
         } else if self.is_empty() && self.choosing != Choosing::InDialog {
             &self.path
-        } else if self.from_outside && !self.is_empty() {
+        } else if self.from_outside && self.confirm_imports() {
             return self.preview.focus(window, cx);
         } else {
             return self.confirm.focus(window, cx);
@@ -278,13 +286,26 @@ impl Importer {
     /// To be called when the focus did not come to this page because of something that the user did here.
     /// Then the next key may be meant for something else, and it must not import anything.
     pub fn leave_confirm(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.confirm.is_focused(window) && !self.is_empty() {
+        if self.confirm.is_focused(window) && self.confirm_imports() {
             self.preview.focus(window, cx);
         }
     }
 
     fn is_empty(&self) -> bool {
         self.rows.is_empty() && self.unreadable.is_empty() && self.reading == 0
+    }
+
+    /// Whether nothing was imported and nothing of what is here can be.
+    fn is_useless(&self) -> bool {
+        self.rows.iter().all(|row| row.problem.is_some())
+            && self.stored.is_empty()
+            && self.locked.is_empty()
+            && self.reading == 0
+    }
+
+    /// Whether `confirm` is the button that imports, now or as soon as the files are read.
+    fn confirm_imports(&self) -> bool {
+        !self.is_empty() && !self.is_useless()
     }
 
     /// Whether the user has done anything on this page. Then a click or a key may be meant for that and not
@@ -296,6 +317,14 @@ impl Importer {
     /// To be called before opening the file dialog. False if it is open already.
     pub fn ask(&mut self, cx: &mut Context<Self>) -> bool {
         self.choosing = Choosing::InDialog;
+        if self.is_useless() {
+            // Starts again, so that there is a place to type a path if no dialog appears.
+            self.found = Import::default();
+            self.rows.clear();
+            self.unreadable.clear();
+            self.from_outside = false;
+            self.update_names(cx);
+        }
         cx.notify();
         !mem::replace(&mut self.asking, true)
     }
@@ -322,7 +351,8 @@ impl Importer {
     fn read_typed(&mut self, cx: &mut Context<Self>) {
         let path = self.path.read(cx).value();
         if !path.trim().is_empty() && self.reading == 0 {
-            self.read(vec![page::typed_path(&path)], Origin::Chosen, cx);
+            self.path_error = None;
+            self.read(vec![page::typed_path(&path)], Origin::Typed, cx);
         }
     }
 
@@ -340,7 +370,7 @@ impl Importer {
         let loading =
             cx.background_spawn(async move { files.iter().map(|path| load(path)).collect::<Vec<_>>() });
         self.reading += 1;
-        self.used |= origin == Origin::Chosen;
+        self.used |= matches!(origin, Origin::Chosen | Origin::Typed);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let loaded = loading.await;
@@ -359,6 +389,20 @@ impl Importer {
     }
 
     fn add(&mut self, loaded: Loaded, origin: Origin, cx: &App) {
+        if origin == Origin::Typed && self.is_empty() {
+            self.path_error = match &loaded {
+                Loaded::Unreadable(unreadable) => Some(unreadable.reason.clone()),
+                Loaded::Tunnels(import, rows) if rows.is_empty() => match &import.skipped[..] {
+                    [only] => Some(format::sentence(&only.reason.to_string()).into()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if self.path_error.is_some() {
+                // The path can be corrected where it was typed.
+                return;
+            }
+        }
         match loaded {
             Loaded::Tunnels(import, mut rows) => {
                 // The rows may be out of sight, so a click that is meant for something else must not import
@@ -585,7 +629,7 @@ impl Importer {
     }
 
     fn choose_page(&self, cx: &mut Context<Self>) -> Div {
-        let muted = cx.theme().muted_foreground;
+        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
         let content = match self.choosing {
             Choosing::InDialog => v_flex()
                 .gap_4()
@@ -609,7 +653,20 @@ impl Importer {
                 .gap_4()
                 .when(no_dialog, |content| content.child(banner(Tone::Neutral, NO_DIALOG, None, cx)))
                 .child(div().text_sm().child("Path of a WireGuard config, a zip file or a wgrs backup"))
-                .child(Input::new(&self.path).aria_label("Path")),
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(
+                            Input::new(&self.path)
+                                .aria_label("Path")
+                                .when(self.path_error.is_some(), |input| input.border_color(danger)),
+                        )
+                        .children(
+                            self.path_error
+                                .clone()
+                                .map(|error| div().text_sm().text_color(danger).child(error)),
+                        ),
+                ),
         };
         let actions = div().when(self.choosing != Choosing::InDialog, |actions| {
             actions
@@ -865,15 +922,25 @@ impl Importer {
                 list(self.list.clone(), cx.processor(|this, index, _, cx| this.item(index, cx))).size_full(),
             )
             .vertical_scrollbar(&self.list);
+        let is_useless = self.is_useless();
         let actions = div()
             .child(
                 Button::new("cancel")
-                    .when(self.rows.is_empty(), |button| button.track_focus(&self.confirm))
+                    .when(self.rows.is_empty() && !is_useless, |button| button.track_focus(&self.confirm))
                     .label(if self.rows.is_empty() || !self.stored.is_empty() { "Close" } else { "Cancel" })
                     .disabled(self.storing)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(PageEvent::Close))),
             )
-            .when(!self.rows.is_empty(), |actions| {
+            .when(is_useless, |actions| {
+                actions.child(
+                    Button::new("choose")
+                        .primary()
+                        .track_focus(&self.confirm)
+                        .label("Choose files…")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PageEvent::Import))),
+                )
+            })
+            .when(!self.rows.is_empty() && !is_useless, |actions| {
                 actions.child(
                     Button::new("import")
                         .primary()

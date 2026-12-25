@@ -33,7 +33,8 @@ case ${1:-help} in
     docker image inspect wgrs-testbed >/dev/null 2>&1 || docker build -t wgrs-testbed "$here"
     docker rm -f "$name" >/dev/null 2>&1 || true
     docker run -d --name "$name" --hostname wgrs-testbed \
-      --cgroupns=private --security-opt writable-cgroups=true --security-opt seccomp=unconfined \
+      --cgroupns=private --security-opt writable-cgroups=true \
+      --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
       --cap-add SYS_ADMIN --cap-add NET_ADMIN --tmpfs /run --tmpfs /tmp \
       --sysctl net.ipv4.conf.all.src_valid_mark=1 --sysctl net.ipv6.conf.all.disable_ipv6=0 \
       wgrs-testbed >/dev/null

@@ -8751,6 +8751,7 @@ dependencies = [
  "gpui-kit",
  "jiff 1.1.1",
  "lsp-types",
+ "rustix",
  "serde_json",
  "wgrs-backup",
  "wgrs-common",

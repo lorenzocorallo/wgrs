@@ -27,6 +27,7 @@ mod tray;
 mod widgets;
 mod window;
 
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use std::{env, os::unix::net::UnixStream, path::PathBuf, process::ExitCode};
 use wgrs_common::settings::Settings;
 
@@ -42,6 +43,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // The window handles private keys and passphrases, which a crash must not write to the disk.
+    let core = Rlimit { current: Some(0), ..getrlimit(Resource::Core) };
+    setrlimit(Resource::Core, core).expect("everybody may lower a limit");
     // All this comes before the toolkit, which loads the GPU driver.
     let primary = match zbus::block_on(instance::claim(&request)) {
         Ok(Some(primary)) => primary,

@@ -307,11 +307,12 @@ impl Service {
             let too_large = "not shown, because the configs are too large";
             if read < MAX_READ {
                 match store::read(&name) {
-                    Ok(stored) => {
-                        let text = stored.text.len();
-                        read += text;
-                        let described = describe(info.clone(), stored);
-                        if call.ticket.charge(text + size(&described)) {
+                    Ok(Stored { text, etag }) => {
+                        read += text.len();
+                        // Also without a description: it can be read.
+                        info.etag = etag;
+                        let described = describe(info.clone(), &text);
+                        if call.ticket.charge(text.len() + size(&described)) {
                             info = described;
                         } else {
                             info.problem = too_large.into();
@@ -715,9 +716,8 @@ fn would_be_lost() -> Error {
 }
 
 /// Fills in what the file says.
-fn describe(mut info: TunnelInfo, stored: Stored) -> TunnelInfo {
-    let parsed = parse(&stored.text);
-    info.etag = stored.etag;
+fn describe(mut info: TunnelInfo, text: &str) -> TunnelInfo {
+    let parsed = parse(text);
     info.problem = problem(&parsed);
     let Config { interface, peers } = parsed.config;
     let strings = |list: &[wgrs_core::config::Cidr]| list.iter().map(ToString::to_string).collect();

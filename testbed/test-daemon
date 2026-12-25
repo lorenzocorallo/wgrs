@@ -522,7 +522,7 @@ done
 for i in 1 2 3 4; do call tester ListTunnels >"$work/dense$i" & done
 wait
 is 'a list with too much in it still shows the rest' true \
-  "$(jq 'any(.[4] == "not shown, because the configs are too large") and any(.[0] == "crlf" and .[4] == "")' "$work"/dense? | sort -u)"
+  "$(jq 'any(.[4] == "not shown, because the configs are too large" and .[5] != "") and any(.[0] == "crlf" and .[4] == "")' "$work"/dense? | sort -u)"
 rm $store/dense?.conf
 is 'the daemon never restarted' "$(systemctl show -P MainPID wgrsd)" "$(journalctl -u wgrsd -o json | jq -r 'select(.SYSLOG_IDENTIFIER == "wgrsd") | ._PID' | sort -u)"
 

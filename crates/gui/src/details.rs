@@ -787,7 +787,7 @@ impl Details {
             (configured, Some(used)) => v_flex()
                 .items_start()
                 .child(copy("endpoint", configured))
-                .child(copy("endpoint-used", used))
+                .child(h_flex().max_w_full().child(copy("endpoint-used", used)).child(quiet("in use".into())))
                 .into_any_element(),
         };
         let shown = &peer.allowed_ips[..peer.allowed_ips.len().min(MAX_RANGES)];

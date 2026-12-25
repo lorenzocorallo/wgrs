@@ -1,86 +1,104 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<p align="center">
+  <img src="assets/icon.svg" width="80" height="80" alt="">
+</p>
 
-# wgrs
+<h1 align="center">wgrs</h1>
 
-A fast WireGuard client for Linux desktops, built with Rust and [GPUI](https://gpui.rs) for Wayland
-compositors such as Hyprland.
+<p align="center">The WireGuard app that Linux desktops were missing.</p>
 
-![The tunnel list and the details of a connected tunnel](docs/images/window.png)
+<p align="center">
+  <a href="#install"><strong>Install</strong></a> ·
+  <a href="https://github.com/lorenzocorallo/wgrs/releases/tag/preview">Download</a> ·
+  <a href="docs/README.md">Docs</a> ·
+  <a href="https://github.com/lorenzocorallo/wgrs/issues">Issues</a>
+</p>
 
-- Connect and disconnect one or several tunnels at once, from the window or from the tray.
-- Create and edit tunnels with a syntax check while you type.
-- Import `.conf` files, zip archives and backups, or drop them on the window.
-- Back up all tunnels into one file, encrypted with a passphrase if you like, and import it on another machine.
-- Use the tunnels that are already in `/etc/wireguard`: the setup finds them on the first start.
-- No password in daily use, and no part of the window or the tray runs as root.
-- No cost at rest: nothing polls, and closing the window leaves only the small tray process.
+<p align="center">
+  <img src="docs/images/window.png" width="100%" alt="The list of tunnels, and the live traffic of a connected one">
+</p>
+
+wgrs turns your WireGuard tunnels on and off, from a window or from the tray. It finds the tunnels you already have
+in `/etc/wireguard`, and if you remove it, they keep working as before.
+
+> [!NOTE]
+> wgrs is young. Every change that passes the tests is published as a preview, so expect frequent updates.
+
+## What you get
+
+- **One switch per tunnel.** Turn on one or several at once, from the window, the keyboard, or the tray.
+- **No password every time.** You enter it only when a tunnel wants to run its own commands as root.
+- **Your tunnels, found.** The setup lists what is already on your computer. Drop `.conf` files or a zip on the
+  window to add more.
+- **An editor that helps.** It checks the config while you type and says what is wrong, and where.
+- **Easy to move.** Back up all tunnels into one encrypted file, and import it on the next computer.
+- **Light.** Close the window and only the tray icon stays, with about 4 MB of memory and no work to do.
+- **Open.** Free software under the GPL. The part that runs as root is small and [documented](docs/ARCHITECTURE.md).
 
 ## Install
 
-On Arch Linux:
+On Ubuntu, Debian, Fedora, Arch Linux, and distributions based on them:
 
 ```sh
-git clone https://github.com/lorenzocorallo/wgrs
-cd wgrs/packaging
-makepkg -si
+curl -fsSL https://raw.githubusercontent.com/lorenzocorallo/wgrs/main/install.sh | sh
 ```
 
-On other distributions, install `wireguard-tools`, polkit, a Vulkan driver and
-[Rust](https://rustup.rs), then:
+Then open **wgrs** from your launcher. Run the same command again to update.
+
+<details>
+<summary>Install by hand</summary>
+
+Take the package of the [latest preview](https://github.com/lorenzocorallo/wgrs/releases/tag/preview).
+
+**Ubuntu 24.04 or later, Debian 12 or later**
 
 ```sh
-cargo build --release --locked
-sudo packaging/install.sh             # and `--uninstall` to remove it again
+curl -fLO https://github.com/lorenzocorallo/wgrs/releases/download/preview/wgrs-x86_64.deb
+sudo apt install ./wgrs-x86_64.deb
 ```
 
-Then start `wgrs` from your launcher. The setup guides you through the rest.
+**Fedora 44 or later**
 
-Tunnels with a `DNS` setting need `openresolv`, or `systemd-resolvconf` if you use systemd-resolved.
+```sh
+sudo dnf install https://github.com/lorenzocorallo/wgrs/releases/download/preview/wgrs-x86_64.rpm
+```
 
-## Hyprland
+**Arch Linux**
 
-The tray icon shows up in any bar with a tray, such as Waybar. It starts with `graphical-session.target`,
-which Hyprland [reaches by itself](https://wiki.hypr.land/configuring/extra/systemd/). On a compositor that
-does not, start `wgrs-tray` from its config.
+```sh
+sudo pacman -U https://github.com/lorenzocorallo/wgrs/releases/download/preview/wgrs-x86_64.pkg.tar.zst
+```
 
-File dialogs need `xdg-desktop-portal-gtk` or another portal with a file chooser, and password prompts need
-a polkit agent such as `hyprpolkitagent`.
+**Other distributions with systemd**
 
-On sway, the window does not open after the keyboard you used last was unplugged, until you press a key on
-another one. This is a bug in GPUI; Hyprland is not affected.
+Unpack `wgrs-x86_64.tar.gz` and run `sudo packaging/install.sh` in it.
 
-## Permissions
+To remove wgrs, remove the package `wgrs`. Your tunnels stay where they are, and connected ones stay connected.
 
-Tunnels are stored in `/etc/wireguard` and run by `wg-quick@NAME.service`, as without wgrs. A small
-service, `wgrsd`, makes the changes. It starts on demand, exits after a minute, and asks polkit about every
-call:
+</details>
 
-| You sit at the computer and | are in the `wheel` group | are not |
-|---|---|---|
-| Connect and disconnect | allowed | allowed |
-| Read and change tunnels | allowed | administrator password |
-| Store commands that run as root (`PostUp` and others) | administrator password, every time | administrator password, every time |
+On Hyprland or sway, look at [Desktops](docs/desktops.md) for the tray icon and password prompts.
 
-Without the last rule, any program you run could become root by storing a tunnel. Refuse a prompt that you
-did not cause yourself in the window: some polkit agents, hyprpolkitagent among them, show only the start of
-the commands. The window shows them in full before it imports a tunnel.
+## Documentation
 
-To decide otherwise, add your own polkit rules for the actions `io.github.lorenzocorallo.wgrs.*`.
+- [Desktops](docs/desktops.md)
+- [Permissions](docs/permissions.md)
+- [Backups](docs/backups.md)
+- [Troubleshooting](docs/troubleshooting.md)
+- [Architecture](docs/ARCHITECTURE.md)
 
-## Backups
+## Build it yourself
 
-**Back up all tunnels…** in the **+** menu writes a zip file with one `.conf` per tunnel, which other
-WireGuard apps can import too. With a passphrase it is also encrypted with [age](https://age-encryption.org), so
-`age -d backup.zip.age > backup.zip` opens it without wgrs. A backup without a passphrase contains your
-private keys in plain text. On the other machine, choose **Import…** in the same menu.
-**Connect at boot** is a setting of the machine and not part of the file.
+You need [Rust](https://rustup.rs) and the development files of fontconfig, freetype and libxkbcommon.
 
-## Development
+```sh
+git clone https://github.com/lorenzocorallo/wgrs && cd wgrs
+cargo build --release
+sudo packaging/install.sh
+```
 
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains the design and its reasons, and
-[AGENTS.md](AGENTS.md) lists the commands and rules. Everything that needs root is tested in a disposable
-container, see `testbed/testbed help`.
+[AGENTS.md](AGENTS.md) has the rules and the commands for working on the code.
 
 ## License
 
-[GPL-3.0-only](LICENSE)
+[GPL-3.0-only](LICENSE). WireGuard is a registered trademark of Jason A. Donenfeld. wgrs is not affiliated with the
+WireGuard project.

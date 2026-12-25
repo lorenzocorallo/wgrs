@@ -571,12 +571,19 @@ impl Shell {
     fn ask_to_discard(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let answered = self.answered(cx);
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        let is_new = self.editor.as_ref().is_some_and(|(editor, _)| editor.read(cx).is_new());
+        let (title, text) = match is_new {
+            true => ("Discard this tunnel?", "It is not saved yet. Its config and keys will be lost."),
+            false => ("Discard your changes?", "What you changed in this config will be lost."),
+        };
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let (this, leave, answered) = (this.clone(), leave.clone(), answered.clone());
             alert
                 .entrance(DialogEntrance::FadeSlide)
-                .title("Discard your changes?")
-                .description("Everything that is not saved will be lost.")
+                .centered()
+                .bg(cx.theme().popover)
+                .title(title)
+                .description(text)
                 .confirm()
                 .ok_text("Discard")
                 .ok_variant(ButtonVariant::Danger)
@@ -592,18 +599,16 @@ impl Shell {
     fn ask_to_close_early(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let answered = self.answered(cx);
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let (this, answered) = (this.clone(), answered.clone());
             alert
                 .entrance(DialogEntrance::FadeSlide)
+                .centered()
+                .bg(cx.theme().popover)
                 .title("Close while saving?")
-                .description(
-                    "The service is still working on it. If you close the window now, you will not see \
-                     whether your changes were saved.",
-                )
+                .description("The service is still saving. If you close the window now, you will not see whether it worked.")
                 .confirm()
                 .ok_text("Close")
-                .ok_variant(ButtonVariant::Danger)
                 .cancel_text("Wait")
                 .on_close(move |_, window, cx| answered(window, cx))
                 .on_ok(move |_, window, cx| {
@@ -720,30 +725,34 @@ impl Shell {
             [name] => format!("Delete {name}?"),
             _ => format!("Delete {} tunnels?", names.len()),
         };
-        let mut text = match &names[..] {
-            [_] => "Its config and private key are deleted from this computer.".to_owned(),
-            _ => "Their configs and private keys are deleted from this computer.".to_owned(),
-        };
+        let what =
+            if names.len() == 1 { "Its config and private key" } else { "Their configs and private keys" };
+        let mut text = format!("{what} will be gone for good.");
         match connected {
             0 => {}
             1 if names.len() == 1 => text += " It is connected and will be disconnected.",
             1 => text += " One of them is connected and will be disconnected.",
             count => text += &format!(" {count} of them are connected and will be disconnected."),
         }
-        if names.len() > 1 {
-            // At the end, because a small window cuts off what does not fit.
-            text += &format!("\n{}", format::names(&names));
-        }
+        // At the end, because a small window cuts off what does not fit.
+        let list = (names.len() > 1).then(|| SharedString::from(format::names(&names)));
         let store = self.store.clone();
         let answered = self.answered(cx);
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let store = store.clone();
             let names = names.clone();
             let answered = answered.clone();
+            let color = cx.theme().foreground;
+            let description = v_flex()
+                .gap_3()
+                .child(text.clone())
+                .children(list.clone().map(|names| div().text_color(color).child(names)));
             alert
                 .entrance(DialogEntrance::FadeSlide)
+                .centered()
+                .bg(cx.theme().popover)
                 .title(title.clone())
-                .description(text.clone())
+                .description(description)
                 .confirm()
                 .ok_text("Delete")
                 .ok_variant(ButtonVariant::Danger)

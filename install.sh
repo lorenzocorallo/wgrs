@@ -92,7 +92,7 @@ main() {
           as_root pacman -S --needed --asdeps ${yes:+--noconfirm} systemd-resolvconf ||
             say "that did not work. Update your system with pacman -Syu and run this again, or only tunnels without a DNS setting connect"
         else
-          say "tunnels with a DNS setting also need resolvconf, see $home#dns"
+          say "tunnels with a DNS setting also need resolvconf, see $home/blob/main/docs/troubleshooting.md"
         fi
       fi
       ;;

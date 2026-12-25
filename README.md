@@ -67,7 +67,8 @@ sudo dnf install https://github.com/lorenzocorallo/wgrs/releases/download/previe
 **Arch Linux**
 
 ```sh
-sudo pacman -U https://github.com/lorenzocorallo/wgrs/releases/download/preview/wgrs-x86_64.pkg.tar.zst
+curl -fLO https://github.com/lorenzocorallo/wgrs/releases/download/preview/wgrs-x86_64.pkg.tar.zst
+sudo pacman -U wgrs-x86_64.pkg.tar.zst
 ```
 
 **Other distributions with systemd**

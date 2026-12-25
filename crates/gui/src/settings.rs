@@ -3,8 +3,8 @@
 use crate::{
     page::{PageEvent, column, page},
     preferences::Preferences,
-    state::Store,
-    widgets::segmented,
+    state::{Phase, Store},
+    widgets::{phase_color, segmented, status_dot},
 };
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
@@ -108,17 +108,21 @@ impl SettingsPage {
         content.children(hidden.into_iter().map(|tunnel| {
             let preferences = self.preferences.clone();
             let name = tunnel.name.clone();
+            let phase = store.phase(tunnel);
+            let (summary, color) = match phase {
+                Phase::Disconnected => (tunnel.summary.clone(), theme.muted_foreground),
+                _ => (phase.label().into(), phase_color(phase, cx)),
+            };
             h_flex()
                 .gap_3()
                 .py_1()
+                .child(status_dot(phase, cx))
                 .child(
-                    v_flex().flex_1().min_w_0().child(div().truncate().text_sm().child(name.clone())).child(
-                        div()
-                            .truncate()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(tunnel.summary.clone()),
-                    ),
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().text_sm().child(name.clone()))
+                        .child(div().truncate().text_xs().text_color(color).child(summary)),
                 )
                 .child(
                     Button::new(SharedString::from(format!("show-{name}")))

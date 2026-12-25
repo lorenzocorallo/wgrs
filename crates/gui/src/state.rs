@@ -213,6 +213,12 @@ impl Store {
         self.failures.get(name)
     }
 
+    /// How many are connected although the list does not show them.
+    pub fn hidden_connected(&self) -> usize {
+        let connected = |tunnels: &[Rc<Tunnel>]| tunnels.iter().filter(|tunnel| tunnel.info.active).count();
+        connected(&self.all) - connected(&self.shown)
+    }
+
     /// Those that are up or coming up, without the hidden ones.
     pub fn switched_on(&self) -> Vec<SharedString> {
         let on = self.shown.iter().filter(|tunnel| self.phase(tunnel).is_on());

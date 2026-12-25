@@ -367,14 +367,17 @@ impl TunnelList {
         let total = store.tunnels().len();
         let connected = store.tunnels().iter().filter(|tunnel| tunnel.info.active).count();
         let any_on = !store.switched_on().is_empty();
-        let text = match connected {
-            0 if total == 0 => String::new(),
-            0 if any_on => "Connecting…".into(),
-            0 => "None connected".into(),
-            count => format!("{count} of {total} connected"),
+        let text = match (connected, store.hidden_connected()) {
+            (0, hidden @ 1..) => div().child(format!("{hidden} hidden connected")),
+            (0, 0) if total == 0 => div(),
+            (0, 0) if any_on => div().child("Connecting…"),
+            (0, 0) => div().child("None connected"),
+            (count, hidden) => v_flex()
+                .child(div().truncate().child(format!("{count} of {total} connected")))
+                .when(hidden > 0, |text| text.child(format!("and {hidden} hidden"))),
         };
         footer
-            .child(div().flex_1().truncate().child(text))
+            .child(text.flex_1().min_w_0())
             .when(any_on, |footer| {
                 footer.child(Button::new("disconnect-all").ghost().small().label("Disconnect all").on_click(
                     cx.listener(|this, _, _, cx| {

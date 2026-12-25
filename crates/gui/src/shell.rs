@@ -943,9 +943,15 @@ impl Shell {
                 }
                 Status::Ready if store.tunnels().is_empty() => {
                     let (title, text) = if store.all().is_empty() {
-                        ("No tunnels yet", "Create one, or import WireGuard configs or a backup.")
+                        ("No tunnels yet", "Create one, or import WireGuard configs or a backup.".to_owned())
                     } else {
-                        ("All tunnels are hidden", "You can show them again in the settings.")
+                        let connected = match store.hidden_connected() {
+                            0 => String::new(),
+                            1 => " 1 of them is connected.".into(),
+                            count => format!(" {count} of them are connected."),
+                        };
+                        let text = format!("You can show them again in the settings.{connected}");
+                        ("All tunnels are hidden", text)
                     };
                     let actions =
                         h_flex()

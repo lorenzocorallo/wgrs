@@ -33,7 +33,8 @@ overrides:
       - libwayland-client0
       - libxkbcommon0
       - mesa-vulkan-drivers | vulkan-icd
-      - polkitd
+      # Older ones ignore our rules, so administrators would need a password for everything.
+      - polkitd (>= 121)
       - procps
       - systemd
       - wireguard-tools

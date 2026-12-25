@@ -1095,7 +1095,9 @@ impl Render for Shell {
         // What is below a page must not react to the keyboard.
         if let Some((page, _)) = self.pages.last() {
             self.keep_reachable(cx);
-            return shell.child(self.appear(page.id(), page.view().cached(full))).child(drop_hint(window, cx));
+            return shell
+                .child(self.appear(page.id(), page.view().cached(full)))
+                .child(drop_hint(window, cx));
         }
         shell
             .on_action(cx.listener(|this, _: &NewTunnel, window, cx| this.new_tunnel(window, cx)))

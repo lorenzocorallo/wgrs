@@ -25,18 +25,21 @@ pub fn rate(bytes_per_second: f64) -> String {
     format!("{}/s", bytes(bytes_per_second.round() as u64))
 }
 
+pub fn elapsed(since_unix_seconds: u64) -> Duration {
+    let then = UNIX_EPOCH + Duration::from_secs(since_unix_seconds);
+    SystemTime::now().duration_since(then).unwrap_or_default()
+}
+
 /// Age of a moment given in Unix seconds, where 0 means that it never came.
 pub fn age(unix_seconds: u64) -> String {
     if unix_seconds == 0 {
         return "Never".into();
     }
-    let then = UNIX_EPOCH + Duration::from_secs(unix_seconds);
-    let seconds = SystemTime::now().duration_since(then).unwrap_or_default().as_secs();
-    match seconds {
-        0..60 => format!("{seconds} s ago"),
-        60..3600 => format!("{} min ago", seconds / 60),
-        3600..86400 => format!("{} h ago", seconds / 3600),
-        _ => format!("{} d ago", seconds / 86400),
+    match elapsed(unix_seconds).as_secs() {
+        seconds @ 0..60 => format!("{seconds} s ago"),
+        seconds @ 60..3600 => format!("{} min ago", seconds / 60),
+        seconds @ 3600..86400 => format!("{} h ago", seconds / 3600),
+        seconds => format!("{} d ago", seconds / 86400),
     }
 }
 

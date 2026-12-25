@@ -20,7 +20,7 @@ use futures::{
     future::{Either, select},
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
+    Anchor, AnyElement, App, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, Pixels, Render, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
     Window,
@@ -50,15 +50,48 @@ const MAX_WIDTH: Pixels = px(944.);
 /// List items before the peers.
 const SECTIONS: usize = 2;
 const LABEL: Pixels = px(128.);
-/// For the short key of a peer, when there is room for it.
+const ROW: Pixels = px(36.);
+/// Of the columns of peers, with the space before them.
 const KEY: Pixels = px(96.);
-const HANDSHAKE: Pixels = px(96.);
-const BYTES: Pixels = px(84.);
+const HANDSHAKE: Pixels = px(108.);
+const BYTES: Pixels = px(96.);
+/// The least for the name of a peer.
+const PEER: Pixels = px(200.);
+/// Without a handshake for this long, the kernel stops using the session.
+const SILENCE: Duration = Duration::from_secs(180);
 /// A peer can have thousands of ranges. Nobody reads them here.
 const MAX_RANGES: usize = 48;
 
 pub enum DetailsEvent {
     Edit,
+}
+
+/// What there is room for in the rows of peers. The numbers matter more than what a click shows as well.
+#[derive(Clone, Copy)]
+struct Columns {
+    handshake: bool,
+    bytes: bool,
+    ranges: bool,
+    key: bool,
+}
+
+impl Columns {
+    fn new(width: Pixels, connected: bool) -> Self {
+        let mut room = width - PEER;
+        let mut fits = |wanted: bool, width: Pixels| {
+            let fits = wanted && room >= width;
+            if fits {
+                room -= width;
+            }
+            fits
+        };
+        Self {
+            handshake: fits(connected, HANDSHAKE),
+            bytes: fits(connected, BYTES * 2.),
+            ranges: fits(true, PEER),
+            key: fits(true, KEY),
+        }
+    }
 }
 
 /// Everything about a tunnel that this view shows, to tell whether it has to change.
@@ -96,6 +129,9 @@ pub struct Details {
     arrived: Option<usize>,
     /// The peers that show everything about them, by public key.
     open_peers: HashSet<String>,
+    /// The peer that the keyboard is at.
+    cursor: usize,
+    peers_focus: FocusHandle,
     list: ListState,
     several_scroll: UniformListScrollHandle,
     /// The connect button, which is where the keyboard focus enters.
@@ -128,6 +164,8 @@ impl Details {
             changes: 0,
             arrived: None,
             open_peers: HashSet::new(),
+            cursor: 0,
+            peers_focus: cx.focus_handle().tab_stop(true),
             list: ListState::new(0, ListAlignment::Top, px(200.)),
             several_scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
@@ -150,6 +188,7 @@ impl Details {
             self.traffic_failure = None;
             self.arrived = None;
             self.open_peers.clear();
+            self.cursor = 0;
             self.list.reset(0);
             self.update(cx);
         }
@@ -195,6 +234,43 @@ impl Details {
                 self.list.reset(items);
             }
         }
+        cx.notify();
+    }
+
+    /// How many rows of peers there are. A single peer has none, it is always open.
+    fn peer_rows(&self) -> usize {
+        match &self.shown[..] {
+            [only] => Some(only.tunnel.info.peers.len()).filter(|count| *count > 1).unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// Moves through the peers, or the page where there are none to choose from.
+    fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.peer_rows();
+        if rows == 0 {
+            self.list.scroll_by(ROW * by.clamp(-1000, 1000) as f32);
+        } else {
+            if self.peers_focus.is_focused(window) {
+                self.cursor = self.cursor.saturating_add_signed(by).min(rows - 1);
+            }
+            self.peers_focus.focus(window, cx);
+            if self.cursor == 0 {
+                // With what is above.
+                self.list.scroll_by(-ROW * 1000.);
+            }
+            self.list.scroll_to_reveal_item(SECTIONS + self.cursor);
+        }
+        cx.notify();
+    }
+
+    fn toggle_peer(&mut self, index: usize, cx: &mut Context<Self>) {
+        let [only] = &self.shown[..] else { return };
+        let Some(peer) = only.tunnel.info.peers.get(index) else { return };
+        if !self.open_peers.remove(&peer.public_key) {
+            self.open_peers.insert(peer.public_key.clone());
+        }
+        self.list.remeasure_items(SECTIONS + index..SECTIONS + index + 1);
         cx.notify();
     }
 
@@ -268,7 +344,8 @@ impl Details {
                 let mut before = mem::take(&mut self.traffic);
                 let read = stats.into_iter().map(|stats| {
                     let before = before.remove(&stats.name);
-                    (stats.name.clone(), Traffic::new(stats, at, before))
+                    let is_new = self.arrived.is_some() && self.shows_only(&stats.name);
+                    (stats.name.clone(), Traffic::new(stats, at, before, is_new))
                 });
                 self.traffic = read.collect();
                 self.traffic_failure = None;
@@ -287,13 +364,12 @@ impl Details {
         &self,
         name: impl Into<SharedString>,
         state: Div,
-        actions: impl IntoIterator<Item = AnyElement>,
+        [main, rest @ ..]: [AnyElement; 3],
         window: &Window,
         cx: &App,
     ) -> Div {
         let narrow = is_narrow(window);
-        let top = self.list.logical_scroll_top();
-        let is_scrolled = top.item_ix > 0 || top.offset_in_item > px(0.);
+        let is_scrolled = self.list.scroll_px_offset_for_scrollbar().y < px(0.);
         // Only where something is on its way below it.
         let edge = if is_scrolled && self.shown.len() == 1 { cx.theme().border } else { transparent_black() };
         div().flex_none().border_b_1().border_color(edge).child(
@@ -333,7 +409,11 @@ impl Details {
                         )
                         .child(state.h_5().text_sm()),
                 )
-                .child(h_flex().flex_none().gap_2().children(actions)),
+                // Below the name the first one is where the eye starts.
+                .child(h_flex().flex_none().gap_2().map(|actions| match narrow {
+                    true => actions.child(main).children(rest),
+                    false => actions.children(rest).child(main),
+                })),
         )
     }
 
@@ -375,25 +455,25 @@ impl Details {
             .tooltip_with_action("Edit the config", &EditTunnel, None)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(DetailsEvent::Edit)));
         let more = more_button().disabled(busy).dropdown_menu_with_anchor(Anchor::TopRight, more_menu);
-        [edit.into_any_element(), more.into_any_element(), connect.into_any_element()]
+        [connect.into_any_element(), edit.into_any_element(), more.into_any_element()]
     }
 
-    fn item(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn item(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let [only] = &self.shown[..] else { return div().into_any_element() };
         let width = content_width(window).min(MAX_WIDTH + margin(window) * 2.) - margin(window) * 2.;
         let item = match index {
             0 => {
-                let traffic = (only.phase == Phase::Connected).then(|| self.traffic(only, cx));
-                let banners = self.banners(only, cx).into_iter().map(IntoElement::into_any_element);
-                let parts: Vec<_> = banners.chain(traffic).collect();
-                let has_parts = !parts.is_empty();
-                v_flex().gap_3().children(parts).when(has_parts, |parts| parts.pb_5())
+                let banners = self.banners(only, cx);
+                let has_banners = !banners.is_empty();
+                v_flex()
+                    .child(v_flex().gap_3().children(banners).when(has_banners, |banners| banners.pb_5()))
+                    .children(self.traffic(only, width, window, cx))
             }
             1 => self.interface(only, width, cx),
             _ => match &only.tunnel.info.peers[..] {
                 [peer] => div().pb_6().child(self.peer(index - SECTIONS, peer, only, width, false, cx)),
                 peers => match peers.get(index - SECTIONS) {
-                    Some(peer) => self.peer_row(index - SECTIONS, peer, only, width, cx),
+                    Some(peer) => self.peer_row(index - SECTIONS, peer, only, width, window, cx),
                     None => return div().into_any_element(),
                 },
             },
@@ -432,8 +512,21 @@ impl Details {
         [problem, changes, failure, traffic].into_iter().flatten().collect()
     }
 
-    fn traffic(&self, only: &Shown, cx: &App) -> AnyElement {
+    /// Opens as soon as the user wants a connection, so that nothing moves in the moment it is there.
+    fn traffic(&self, only: &Shown, width: Pixels, window: &mut Window, cx: &mut App) -> Option<Div> {
+        const CELL: Pixels = px(112.);
+        const NUMBERS: Pixels = px(68.);
+        const GAP: Pixels = px(16.);
+        const CHART: Pixels = px(96.);
+
+        let is_open = !matches!(only.phase, Phase::Disconnected | Phase::Deleting);
+        let id = ElementId::Name(format!("traffic {}", only.tunnel.name).into());
+        let open = motion::open(id, is_open, window, cx);
+        if open == 0. {
+            return None;
+        }
         let theme = cx.theme();
+        let is_connected = only.phase == Phase::Connected;
         let traffic = self.traffic.get(only.tunnel.name.as_str());
         let rate = traffic.and_then(|traffic| traffic.rate);
         // The number is what people look for, and the unit only explains it.
@@ -445,10 +538,12 @@ impl Details {
                 .line_height(px(32.))
                 .font_medium()
                 .font_features(tabular())
+                .when(!is_connected, |number| number.text_color(theme.muted_foreground))
                 .child(number.to_owned());
             v_flex()
                 .flex_1()
-                .min_w(px(128.))
+                .min_w(CELL)
+                .h(NUMBERS)
                 .child(label.gap_2().text_sm().text_color(theme.sidebar_foreground))
                 .child(
                     h_flex()
@@ -462,22 +557,21 @@ impl Details {
         let total = |count: Option<u64>| {
             count.map(|count| format!("{} in total", format::bytes(count))).unwrap_or_default()
         };
+        let mark = |color: Hsla| if is_connected { color } else { theme.muted_foreground };
         let no_answer = traffic.is_some_and(|traffic| traffic.last_handshake == 0);
         let numbers = h_flex()
             .flex_wrap()
             .items_start()
-            .gap_x_4()
+            .gap_x(GAP)
             .gap_y_3()
-            .px_4()
-            .pt(px(14.))
             .child(cell(
                 // The same marks as in the chart.
-                h_flex().child(div().size_2().rounded(px(2.)).bg(live(cx))).child("Receiving"),
+                h_flex().child(div().size_2().rounded(px(2.)).bg(mark(live(cx)))).child("Receiving"),
                 rate.map(|rate| format::rate(rate.received)),
                 total(traffic.map(|traffic| traffic.total.received)),
             ))
             .child(cell(
-                h_flex().child(div().w_2().h(px(2.)).rounded_full().bg(theme.chart_2)).child("Sending"),
+                h_flex().child(div().w_2().h(px(2.)).rounded_full().bg(mark(theme.chart_2))).child("Sending"),
                 rate.map(|rate| format::rate(rate.sent)),
                 total(traffic.map(|traffic| traffic.total.sent)),
             ))
@@ -486,14 +580,23 @@ impl Details {
                 traffic.filter(|_| !no_answer).map(|traffic| format::age(traffic.last_handshake)),
                 if no_answer { "No peer has answered yet".into() } else { String::new() },
             ));
+        // How many of the three are next to each other. The height has to be known to grow to it.
+        let columns = ((width - GAP) / (CELL + GAP)).clamp(1., 3.) as usize;
+        let lines = 3_usize.div_ceil(columns) as f32;
+        let height = px(14.) + (NUMBERS + px(12.)) * lines + CHART;
         let panel = panel(cx)
-            .overflow_hidden()
-            .child(numbers)
-            .child(div().pt_3().w_full().h(px(108.)).child(chart(traffic, cx)));
-        match self.arrived {
-            Some(change) => motion::arrive(("traffic", change), panel).into_any_element(),
-            None => panel.into_any_element(),
-        }
+            .h(height)
+            .flex()
+            .flex_col()
+            .justify_between()
+            .child(div().px(GAP).pt(px(14.)).child(numbers))
+            .child(div().w_full().h(CHART).child(chart(traffic, is_connected, cx)));
+        Some(
+            div()
+                .h((height + px(20.)) * open)
+                .when(open < 1., |all| all.overflow_hidden().opacity(open))
+                .child(panel),
+        )
     }
 
     fn interface(&self, only: &Shown, width: Pixels, cx: &App) -> Div {
@@ -526,26 +629,21 @@ impl Details {
             .child(field("Connect at boot", h_flex().h_5().child(autostart).into_any_element()));
 
         let count = info.peers.len();
-        let has_stats = only.phase == Phase::Connected;
         let peers = match count {
             0 => heading("No peers", cx).pb_6(),
             1 => heading("Peer", cx).pb_1(),
             _ => {
+                let columns = Columns::new(width, only.phase == Phase::Connected);
                 let name = |text: &'static str| div().flex_none().text_right().child(text);
-                let columns = h_flex()
-                    .flex_1()
-                    .gap_3()
-                    .justify_end()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(name("Handshake").w(HANDSHAKE))
-                    .when(width >= px(520.), |columns| {
-                        columns.child(name("Received").w(BYTES)).child(name("Sent").w(BYTES))
-                    });
                 h_flex()
                     .h_8()
-                    .child(heading(format!("{count} peers"), cx).flex_none())
-                    .when(has_stats, |row| row.child(columns))
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(heading(format!("{count} peers"), cx).flex_1())
+                    .when(columns.handshake, |row| row.child(name("Handshake").w(HANDSHAKE)))
+                    .when(columns.bytes, |row| {
+                        row.child(name("Received").w(BYTES)).child(name("Sent").w(BYTES))
+                    })
             }
         };
         own.child(peers.mt_6())
@@ -558,10 +656,14 @@ impl Details {
         peer: &PeerInfo,
         only: &Shown,
         width: Pixels,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme();
         let is_open = self.open_peers.contains(&peer.public_key);
+        let has_cursor =
+            self.cursor == index && self.peers_focus.is_focused(window) && window.last_input_was_keyboard();
+        let columns = Columns::new(width, only.phase == Phase::Connected);
         let stats = self.stats(peer, only);
         let endpoint = match stats {
             Some(stats) if peer.endpoint.is_empty() => &stats.endpoint,
@@ -574,69 +676,53 @@ impl Details {
         };
         // The endpoint is what people know, and a peer that comes to us has a range instead.
         let (first, second) = if endpoint.is_empty() { (&ranges, "") } else { (endpoint, &ranges[..]) };
-        let number = |text: String, width: Pixels| {
-            div().flex_none().w(width).text_right().font_features(tabular()).child(text)
+        let is_silent = stats.is_some_and(|stats| format::elapsed(stats.last_handshake) > SILENCE);
+        let color = if is_silent { theme.muted_foreground } else { theme.foreground };
+        let number = |width: Pixels, text: Option<String>| {
+            let cell = div().flex_none().w(width).text_right().font_features(tabular());
+            cell.children(text)
         };
-        let (key, hover, ring) = (peer.public_key.clone(), theme.list_hover, theme.ring);
+        let hover = theme.list_hover;
         let arrow = if is_open { IconName::ChevronDown } else { IconName::ChevronRight };
         let row = h_flex()
             .id(("peer", index))
             .role(Role::Button)
             .aria_label(format!("Peer {first}"))
             .aria_expanded(is_open)
-            .tab_index(0)
-            .h(px(36.))
+            .h(ROW)
             // What it contains lines up with the rest of the page.
             .mx(px(-8.))
             .px(px(7.))
-            .gap_3()
             .rounded(theme.radius)
             .border_1()
-            .border_color(transparent_black())
-            .cursor_pointer()
+            .border_color(if has_cursor { theme.ring } else { transparent_black() })
             .hover(move |row| row.bg(hover))
-            .focus_visible(move |row| row.border_color(ring))
             .text_sm()
             .text_color(theme.muted_foreground)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_2()
-                    .child(Icon::new(arrow).size(px(14.)).flex_none())
-                    .child(mono(first.clone(), cx).flex_1().min_w_0().truncate().text_color(theme.foreground))
-                    .when(width >= px(640.) && !second.is_empty(), |row| {
-                        row.child(mono(second.to_owned(), cx).flex_1().min_w_0().truncate())
-                    })
-                    .when(width >= px(780.), |row| {
-                        row.child(mono(short_key(&peer.public_key), cx).flex_none().w(KEY))
-                    }),
-            )
-            .when_some(stats, |row, stats| {
-                row.child(number(format::age(stats.last_handshake), HANDSHAKE)).when(
-                    width >= px(520.),
-                    |row| {
-                        row.child(number(format::bytes(stats.received), BYTES))
-                            .child(number(format::bytes(stats.sent), BYTES))
-                    },
-                )
+            .child(Icon::new(arrow).size(px(14.)).mr_2().flex_none())
+            .child(mono(first.clone(), cx).flex_1().min_w_0().truncate().text_color(color))
+            .when(columns.ranges, |row| {
+                row.child(mono(second.to_owned(), cx).flex_1().min_w_0().pl_3().truncate())
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.open_peers.remove(&key) {
-                    this.open_peers.insert(key.clone());
-                }
-                this.list.remeasure_items(SECTIONS + index..SECTIONS + index + 1);
-                cx.notify();
+            .when(columns.key, |row| {
+                row.child(mono(short_key(&peer.public_key), cx).flex_none().w(KEY).pl_3())
+            })
+            .when(columns.handshake, |row| {
+                row.child(number(HANDSHAKE, stats.map(|stats| format::age(stats.last_handshake))))
+            })
+            .when(columns.bytes, |row| {
+                row.child(number(BYTES, stats.map(|stats| format::bytes(stats.received))))
+                    .child(number(BYTES, stats.map(|stats| format::bytes(stats.sent))))
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.cursor = index;
+                this.peers_focus.focus(window, cx);
+                this.toggle_peer(index, cx);
             }));
         div().child(row).when(is_open, |item| {
-            item.child(div().pl(px(22.)).pb_3().child(self.peer(
-                index,
-                peer,
-                only,
-                width - px(22.),
-                width >= px(520.),
-                cx,
-            )))
+            let below = px(22.);
+            let peer = self.peer(index, peer, only, width - below, !columns.bytes, cx);
+            item.child(peer.pl(below).pb_3())
         })
     }
 
@@ -645,14 +731,14 @@ impl Details {
         traffic.and_then(|traffic| traffic.peer(&peer.public_key))
     }
 
-    /// `counted` means that the numbers are already somewhere else.
+    /// `counters` is whether what was received and sent is not on the screen yet.
     fn peer(
         &self,
         index: usize,
         peer: &PeerInfo,
         only: &Shown,
         width: Pixels,
-        counted: bool,
+        counters: bool,
         cx: &App,
     ) -> Div {
         let quiet = |text: String| div().text_color(cx.theme().muted_foreground).child(text);
@@ -696,7 +782,7 @@ impl Details {
             .when(peer.has_preshared_key, |fields| {
                 fields.child(field("Preshared key", "Set".into_any_element()))
             })
-            .when_some(stats.filter(|_| !counted && only.tunnel.info.peers.len() > 1), |fields, stats| {
+            .when_some(stats.filter(|_| counters), |fields, stats| {
                 let transfer =
                     format!("{} received, {} sent", format::bytes(stats.received), format::bytes(stats.sent));
                 fields.child(field("Transfer", transfer.into_any_element()))
@@ -710,7 +796,7 @@ impl Details {
             count if count == self.shown.len() => "All connected".into(),
             count => format!("{count} connected"),
         };
-        div().text_color(cx.theme().muted_foreground).child(text)
+        h_flex().text_color(cx.theme().muted_foreground).child(text)
     }
 
     fn several(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -724,7 +810,8 @@ impl Details {
                 _ => div().text_color(phase_color(shown.phase, cx)).child(shown.phase.label()),
             };
             h_flex()
-                .h(px(36.))
+                .w_full()
+                .h(ROW)
                 .px(margin)
                 .gap_3()
                 .text_sm()
@@ -810,7 +897,16 @@ impl Render for Details {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn = true;
         self.count(window, cx);
-        let pane = v_flex().size_full().key_context("Details");
+        let pane = v_flex()
+            .size_full()
+            .key_context("Details")
+            .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| this.step(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectNext, window, cx| this.step(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousPage, window, cx| this.step(-10, window, cx)))
+            .on_action(cx.listener(|this, _: &NextPage, window, cx| this.step(10, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectFirst, window, cx| this.step(isize::MIN, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectLast, window, cx| this.step(isize::MAX, window, cx)))
+            .on_action(cx.listener(|this, _: &Open, _, cx| this.toggle_peer(this.cursor, cx)));
         match &self.shown[..] {
             [] => pane,
             [only] => {
@@ -820,6 +916,9 @@ impl Render for Details {
                         .flex_1()
                         .min_h_0()
                         .relative()
+                        .when(self.peer_rows() > 0, |rows| rows.track_focus(&self.peers_focus))
+                        // Not for what is in a row and wants the key itself.
+                        .when(self.peers_focus.is_focused(window), |rows| rows.key_context("Peers"))
                         .child(
                             list(
                                 self.list.clone(),
@@ -834,9 +933,9 @@ impl Render for Details {
                 let title = format!("{} tunnels selected", several.len());
                 let more = more_button().dropdown_menu_with_anchor(Anchor::TopRight, more_menu);
                 let phases: Vec<_> = several.iter().map(|shown| shown.phase).collect();
-                let actions = switch_buttons(&self.names, &phases, &self.store);
-                let actions = actions.map(IntoElement::into_any_element);
-                let actions = [more.into_any_element()].into_iter().chain(actions);
+                let [connect, disconnect] = switch_buttons(&self.names, &phases, &self.store);
+                let actions =
+                    [connect.into_any_element(), disconnect.into_any_element(), more.into_any_element()];
                 pane.child(self.header(title, self.several_state(cx), actions, window, cx))
                     .child(self.several(window, cx))
             }

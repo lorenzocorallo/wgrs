@@ -40,7 +40,8 @@ pub struct Traffic {
 }
 
 impl Traffic {
-    pub fn new(stats: TunnelStats, at: Instant, previous: Option<Self>) -> Self {
+    /// `is_new` means that it just connected, so that everything starts at zero.
+    pub fn new(stats: TunnelStats, at: Instant, previous: Option<Self>, is_new: bool) -> Self {
         let last_handshake = stats.peers.iter().map(|peer| peer.last_handshake).max().unwrap_or(0);
         let total = Transfer {
             received: stats.peers.iter().map(|peer| peer.received).sum(),
@@ -60,6 +61,7 @@ impl Traffic {
             let seconds = elapsed.as_secs_f64();
             Some(Transfer { received: received as f64 / seconds, sent: sent as f64 / seconds })
         });
+        let rate = rate.or((is_new && previous.is_none()).then(Transfer::default));
         let (mut past, top) = previous.map(|previous| (previous.past, previous.top)).unwrap_or_default();
         // One more than what is visible, so that the line does not end before the edge.
         while past.get(1).is_some_and(|(then, _)| at.duration_since(*then) > PAST) {
@@ -106,9 +108,10 @@ fn follow(top: f64, highest: f64) -> f64 {
 
 /// The last minute, up to the edges of the panel that it is at the bottom of. It changes with every reading and not
 /// in between.
-pub fn chart(traffic: Option<&Traffic>, cx: &App) -> impl IntoElement + use<> {
+pub fn chart(traffic: Option<&Traffic>, is_connected: bool, cx: &App) -> impl IntoElement + use<> {
     let (received, sent) = traffic.map(Traffic::lines).unwrap_or_default();
-    let (green, line, base) = (live(cx), cx.theme().chart_2, cx.theme().border);
+    let (green, line) = (live(cx), cx.theme().chart_2);
+    let base = if is_connected { green.opacity(0.4) } else { cx.theme().border };
     let corner = cx.theme().radius_lg;
     canvas(
         |_, _, _| {},
@@ -219,15 +222,15 @@ mod tests {
     #[test]
     fn rates() {
         let start = Instant::now();
-        let first = Traffic::new(stats(&[("a", 1000, 50), ("b", 10, 10)]), start, None);
+        let first = Traffic::new(stats(&[("a", 1000, 50), ("b", 10, 10)]), start, None, false);
         assert_eq!(first.rate, None);
 
         let later = start + Duration::from_secs(2);
         // The counters of `b` restarted.
-        let second = Traffic::new(stats(&[("b", 4, 0), ("a", 3000, 50)]), later, Some(first));
+        let second = Traffic::new(stats(&[("b", 4, 0), ("a", 3000, 50)]), later, Some(first), false);
         assert_eq!(second.rate, Some(Transfer { received: 1002., sent: 0. }));
 
         let much_later = later + Duration::from_secs(60);
-        assert_eq!(Traffic::new(stats(&[("a", 9000, 50)]), much_later, Some(second)).rate, None);
+        assert_eq!(Traffic::new(stats(&[("a", 9000, 50)]), much_later, Some(second), false).rate, None);
     }
 }

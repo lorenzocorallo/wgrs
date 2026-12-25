@@ -22,7 +22,7 @@ actions!(
         Quit,
         // In the filter field
         FocusList,
-        // In the list
+        // In the list, and most of them in the details
         SelectPrevious,
         SelectNext,
         ExtendPrevious,
@@ -40,6 +40,7 @@ actions!(
 pub fn bind_keys(cx: &mut App) {
     let shell = Some("Shell");
     let list = Some("TunnelList");
+    let details = Some("Details");
     cx.bind_keys([
         KeyBinding::new("ctrl-n", NewTunnel, shell),
         KeyBinding::new("ctrl-o", ImportFiles, shell),
@@ -68,6 +69,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-a", SelectAll, list),
         KeyBinding::new("space", Toggle, list),
         KeyBinding::new("enter", Open, list),
+        KeyBinding::new("up", SelectPrevious, details),
+        KeyBinding::new("down", SelectNext, details),
+        KeyBinding::new("pageup", PreviousPage, details),
+        KeyBinding::new("pagedown", NextPage, details),
+        KeyBinding::new("home", SelectFirst, details),
+        KeyBinding::new("end", SelectLast, details),
+        KeyBinding::new("enter", Open, Some("Peers")),
+        KeyBinding::new("space", Open, Some("Peers")),
     ]);
 }
 

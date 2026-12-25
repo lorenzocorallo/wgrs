@@ -63,6 +63,12 @@ pub fn fade(id: impl Into<TransitionId>, opacity: f32, window: &mut Window, cx: 
     transition(id, opacity, policy, window, cx)
 }
 
+/// How far something is open that takes room, from 0 to 1. It can be turned around at any time, and what is there
+/// from the beginning does not move.
+pub fn open(id: impl Into<TransitionId>, is_open: bool, window: &mut Window, cx: &mut App) -> f32 {
+    transition(id, if is_open { 1. } else { 0. }, Transition::new(SHORT).ease(ease_out), window, cx)
+}
+
 /// Fades in with a short step up. It plays once for each `id`.
 pub fn arrive<E: Styled + IntoElement + 'static>(
     id: impl Into<ElementId>,

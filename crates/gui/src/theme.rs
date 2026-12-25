@@ -67,6 +67,8 @@ pub fn install(choice: settings::Theme, cx: &mut App) {
         theme.motion = motion::tokens();
         // A blinking caret would wake the GPU twice a second for as long as a field has focus.
         theme.cursor_blink = CursorBlink::steady();
+        // One thin line shows the focus, and not a glow around it as well.
+        theme.focus_ring = false;
         // Out of the way of the buttons, which are at the top or, on pages, in a bar at the bottom.
         theme.notification.placement = Anchor::BottomRight;
         theme.notification.margins.bottom = px(64.);

@@ -248,7 +248,7 @@ impl TunnelList {
         };
         let store = self.store.clone();
         let switched = name.clone();
-        let switch = Switch::tunnel("active", format!("Connect {name}"), phase).tab_stop(false).on_change(
+        let switch = Switch::tunnel("active", format!("Connect {name}"), phase).without_focus().on_change(
             move |on, _, cx| store.update(cx, |store, cx| store.set_active([switched.clone()], on, cx)),
         );
 

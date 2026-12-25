@@ -3,7 +3,7 @@
 use crate::{frame, motion, state::Phase, theme::live};
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Div, ElementId, Entity, FontFeatures, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce, Role, SharedString,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled, Svg, Window,
     base::{Switch as BaseSwitch, spring},
     component::{
@@ -86,9 +86,11 @@ impl Switch {
         }
     }
 
-    /// Leaves it out of the Tab order, where something else does the same with the keyboard.
-    pub fn tab_stop(mut self, tab_stop: bool) -> Self {
-        self.base = self.base.tab_stop(tab_stop);
+    /// For where something else does the same with the keyboard. It is not in the Tab order, and a click leaves
+    /// the focus where it is.
+    pub fn without_focus(mut self) -> Self {
+        let keep = |_: &MouseDownEvent, window: &mut Window, _: &mut App| window.prevent_default();
+        self.base = self.base.tab_stop(false).on_mouse_down(MouseButton::Left, keep);
         self
     }
 

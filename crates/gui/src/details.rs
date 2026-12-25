@@ -586,6 +586,7 @@ impl Details {
         };
         let mark = |color: Hsla| if is_connected { color } else { theme.muted_foreground };
         let no_answer = traffic.is_some_and(|traffic| traffic.last_handshake == 0);
+        let has_peers = !only.tunnel.info.peers.is_empty();
         let numbers = h_flex()
             .flex_wrap()
             .items_start()
@@ -605,7 +606,7 @@ impl Details {
             .child(cell(
                 h_flex().child("Last handshake"),
                 traffic.filter(|_| !no_answer).map(|traffic| format::age(traffic.last_handshake)),
-                if no_answer { "No peer has answered yet".into() } else { String::new() },
+                if no_answer && has_peers { "No answer yet".into() } else { String::new() },
             ));
         // How many of the three are next to each other. The height has to be known to grow to it.
         let columns = ((width - GAP) / (CELL + GAP)).clamp(1., 3.) as usize;

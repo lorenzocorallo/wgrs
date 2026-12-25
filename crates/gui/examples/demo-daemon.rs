@@ -7,8 +7,8 @@
 //!
 //! It starts a private message bus, serves made-up tunnels from memory and runs the given command
 //! with `DBUS_SYSTEM_BUS_ADDRESS` pointing there. Without a command it prints the address and
-//! waits. Scenarios: `normal`, `empty`, `many` (500 tunnels), `denied` (every call is refused) and
-//! `absent` (the service is not installed).
+//! waits. Scenarios: `normal`, `empty`, `many` (500 tunnels), `peers` (one of them with 2000 peers),
+//! `denied` (every call is refused) and `absent` (the service is not installed).
 //!
 //! The settings and the session bus are the real ones, so close a running wgrs first, and set
 //! `XDG_CONFIG_HOME` to keep your settings as they are.
@@ -97,10 +97,18 @@ impl Tunnel {
     fn stats(&self, since: Instant) -> TunnelStats {
         let time = since.elapsed().as_secs_f64();
         let info = self.info();
+        // Nobody uses this one: only what keeps the connection open.
+        let is_idle = self.name == "phone";
         let peers = info.peers.into_iter().enumerate().map(|(index, peer)| {
-            // The integral of a rate that swings around its mean every half a minute.
             let size = 1.4e6 / (1 + index * index) as f64;
-            let total = |mean: f64| (mean * (time + 30. / TAU * (1. - (time * TAU / 30.).cos()))) as u64;
+            // The integral of a rate that swings around its mean in two rhythms.
+            let swing = |every: f64| every / TAU * (1. - (time * TAU / every).cos());
+            // And a download of six seconds that comes back.
+            let burst = |every: f64| (time / every).floor() + (time % every / 6.).min(1.);
+            let total = |mean: f64| match is_idle {
+                true => (time / 25.).floor() as u64 * 148,
+                false => (mean * (time + 0.6 * swing(23.) + 0.35 * swing(7.) + 40. * burst(47.))) as u64,
+            };
             let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
             let silent = index % 5 == 3;
             PeerStats {
@@ -412,7 +420,8 @@ fn normal() -> Vec<Tunnel> {
         Tunnel::new(
             "phone",
             config("Address = 10.7.0.1/24\nListenPort = 51821", &["AllowedIPs = 10.7.0.2/32"]),
-        ),
+        )
+        .connected(Duration::from_secs(700)),
         Tunnel::new("shared", full("10.64.0.21/32", "shared.example.org")),
         Tunnel::new("unresolvable", full("10.64.0.33/32", "vpn.nowhere.invalid")),
         Tunnel::new("vps-paris", full("10.64.0.5/32", "paris.example.org")),
@@ -432,6 +441,13 @@ fn many() -> Vec<Tunnel> {
     (1..=500).map(tunnel).collect()
 }
 
+fn peers() -> Vec<Tunnel> {
+    let peers: Vec<_> = (0..2000).map(|n| format!("AllowedIPs = 10.{}.{}.0/24", n / 250, n % 250)).collect();
+    let peers: Vec<_> = peers.iter().map(String::as_str).collect();
+    let hub = Tunnel::new("hub", config("Address = 10.0.0.1/8\nListenPort = 51820", &peers));
+    vec![hub.connected(Duration::from_secs(9000))]
+}
+
 fn main() -> Result<ExitCode, Box<dyn error::Error>> {
     let mut command: Vec<_> = env::args_os().skip(1).collect();
     let mut scenario = "normal".to_owned();
@@ -442,6 +458,7 @@ fn main() -> Result<ExitCode, Box<dyn error::Error>> {
     let tunnels = match scenario.as_str() {
         "normal" => normal(),
         "many" => many(),
+        "peers" => peers(),
         "empty" | "denied" | "absent" => Vec::new(),
         other => return Err(format!("unknown scenario {other}").into()),
     };

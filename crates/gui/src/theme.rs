@@ -41,12 +41,11 @@ impl AssetSource for Icons {
 /// They come with wgrs, so that it looks the same everywhere. For other scripts the toolkit takes a font of the
 /// system. See `assets/fonts/build.py`.
 fn add_fonts(cx: &App) {
-    let fonts: [&[u8]; 5] = [
+    let fonts: [&[u8]; 4] = [
         include_bytes!("../../../assets/fonts/wgrsSans-Regular.ttf"),
         include_bytes!("../../../assets/fonts/wgrsSans-Medium.ttf"),
         include_bytes!("../../../assets/fonts/wgrsSans-SemiBold.ttf"),
         include_bytes!("../../../assets/fonts/wgrsMono-Regular.ttf"),
-        include_bytes!("../../../assets/fonts/wgrsMono-Medium.ttf"),
     ];
     cx.text_system().add_fonts(fonts.map(Cow::Borrowed).to_vec()).expect("the bundled fonts are valid");
 }

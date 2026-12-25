@@ -237,6 +237,13 @@ impl Details {
         {
             self.changes += 1;
             self.arrived = (now.phase == Phase::Connected).then_some(self.changes);
+            if before.phase == Phase::Disconnected {
+                self.traffic.remove(now.tunnel.name.as_str());
+            }
+        }
+        // What was counted before belongs to another connection.
+        for tunnel in shown.iter().filter(|shown| shown.phase == Phase::Connecting) {
+            self.traffic.remove(tunnel.tunnel.name.as_str());
         }
         self.shown = shown;
         if let [only] = &self.shown[..] {

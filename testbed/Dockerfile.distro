@@ -12,7 +12,7 @@ RUN set -eu; \
       dnf install -y --setopt=install_weak_deps=False \
         systemd systemd-pam util-linux dbus-broker dbus-tools polkit passwd sudo curl jq python3 iproute iputils procps-ng; \
     else \
-      pacman -Syu --noconfirm --needed base polkit sudo curl jq python; \
+      pacman -Syu --noconfirm --needed base polkit sudo curl jq python vulkan-swrast; \
     fi
 # `tester` is an administrator, `guest` is not. Passwords exist only in this image.
 RUN set -eu; \

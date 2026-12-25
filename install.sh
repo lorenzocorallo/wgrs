@@ -81,8 +81,12 @@ main() {
       as_root dnf install ${yes:+-y} "$package" || fail "dnf did not install it, see above."
       ;;
     pkg.tar.zst)
-      pacman -T vulkan-driver >/dev/null ||
-        say "pacman will ask for a Vulkan driver. Choose the one for your graphics card: usually nvidia-utils, vulkan-intel or vulkan-radeon"
+      if ! pacman -T vulkan-driver >/dev/null; then
+        drivers="usually nvidia-utils, vulkan-intel or vulkan-radeon"
+        # Without a question, pacman would take the first one, whatever the graphics card.
+        [ -z "$yes" ] || fail "install the Vulkan driver for your graphics card first, $drivers"
+        say "pacman will ask for a Vulkan driver. Choose the one for your graphics card: $drivers"
+      fi
       as_root pacman -U --needed ${yes:+--noconfirm} "$package" ||
         fail "pacman did not install it, see above. If it cannot find a package, update your system first: sudo pacman -Syu"
       # Without it, wg-quick fails for tunnels with a DNS server. Which one is right depends on the system.

@@ -207,7 +207,8 @@ impl Setup {
                 intro.child(page::text("Switch your WireGuard tunnels on and off, without a password.", cx))
             });
         let (content, actions) = match &store.status {
-            Status::Loading => (div(), div()),
+            Status::Loading { late: false } => (div(), div()),
+            Status::Loading { late: true } => (page::text("Looking for your tunnels…", cx), div()),
             Status::Failed(failure) => {
                 let (title, text) = failure.explain_no_list();
                 let busy = store.is_listing();

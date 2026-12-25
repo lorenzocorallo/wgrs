@@ -1044,6 +1044,10 @@ impl Shell {
     fn placeholder(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let store = self.store.read(cx);
         let page = match &store.status {
+            Status::Loading { late: true } => {
+                let text = "The wgrs service takes longer than usual.".to_owned();
+                message_page(tunnel_mark(cx), "Looking for your tunnels…", text, None, cx)
+            }
             Status::Failed(failure) => {
                 let (title, text) = failure.explain_no_list();
                 let busy = store.is_listing();

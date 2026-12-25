@@ -10,7 +10,7 @@ use crate::{
 };
 use futures::{StreamExt as _, channel::mpsc};
 use gpui_kit::{Context, Entity, EventEmitter, SharedString, Subscription, Task};
-use std::{collections::HashMap, mem, rc::Rc, thread};
+use std::{collections::HashMap, mem, rc::Rc, thread, time::Duration};
 use wgrs_common::{
     dbus::{CANCELLED, Outcome, TunnelInfo},
     links::LinkWatcher,
@@ -74,7 +74,10 @@ impl Phase {
 }
 
 pub enum Status {
-    Loading,
+    /// `late` if this takes long enough to say so.
+    Loading {
+        late: bool,
+    },
     Ready,
     /// There never was an answer.
     Failed(Failure),
@@ -149,7 +152,7 @@ impl Store {
         });
         let mut this = Self {
             backend: Backend::default(),
-            status: Status::Loading,
+            status: Status::Loading { late: false },
             all: Vec::new(),
             shown: Vec::new(),
             preferences,
@@ -166,6 +169,16 @@ impl Store {
             _preferences: subscription,
         };
         this.refresh(cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Status::Loading { late } = &mut this.status {
+                    *late = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         this
     }
 
@@ -257,7 +270,7 @@ impl Store {
     }
 
     pub fn is_listing(&self) -> bool {
-        self.listing || matches!(self.status, Status::Loading)
+        self.listing || matches!(self.status, Status::Loading { .. })
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {

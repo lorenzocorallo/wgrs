@@ -294,6 +294,7 @@ impl Service {
 
     async fn list_tunnels(&self, call: &Call) -> Result<Vec<TunnelInfo>> {
         self.authorize(call, actions::STATUS).await?;
+        let mut failures = self.tunnels.failures().await;
         let active = links::active().map_err(failed)?;
         let enabled = systemd::enabled();
         let mut read = 0;
@@ -304,6 +305,9 @@ impl Service {
                 autostart: enabled.contains(name.as_str()),
                 ..Default::default()
             };
+            if !info.active {
+                info.failure = failures.remove(&name).unwrap_or_default();
+            }
             let too_large = "not shown, because the configs are too large";
             if read < MAX_READ {
                 match store::read(&name) {
@@ -526,10 +530,14 @@ impl Service {
         if new.save_config && tunnels::exists(&new.name) {
             return Err(would_be_lost());
         }
-        store::stage(&new.text).map_err(failed)?.commit(&new.name, overwrite).map_err(|e| match e {
+        let staged = store::stage(&new.text).map_err(failed)?;
+        let etag = staged.commit(&new.name, overwrite).map_err(|e| match e {
             Errno::EXIST => exists(&new.name),
             e => failed(e),
-        })
+        })?;
+        // If the unit failed at boot, that was with an old config.
+        self.tunnels.systemd.reset_failed(&systemd::unit(&new.name)).await;
+        Ok(etag)
     }
 
     async fn edit(
@@ -580,6 +588,7 @@ impl Service {
             let _ = self.tunnels.connect(old, &turn).await;
         }
         let etag = stored?;
+        self.tunnels.systemd.reset_failed(&systemd::unit(&new.name)).await;
         self.tunnels_changed().await;
 
         stopped.map_err(|e| Error::Failed(format!("saved, but still connected as before: {e}")))?;

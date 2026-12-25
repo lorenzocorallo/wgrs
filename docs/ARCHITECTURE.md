@@ -69,7 +69,7 @@ Each call is authorised through polkit for the *calling bus connection*:
 
 | Action | Allows | Active local session | Others |
 | --- | --- | --- | --- |
-| `…wgrs.status` | list tunnels, counters; no secrets | yes | no: these calls run in the background and never prompt |
+| `…wgrs.status` | list tunnels, counters; no keys, but what the commands of a tunnel printed when it failed at boot | yes | no: these calls run in the background and never prompt |
 | `…wgrs.control` | connect, disconnect | yes | administrator password |
 | `…wgrs.manage` | read configs with keys, create, edit, delete, autostart | administrators: yes, others: administrator password | administrator password |
 | `…wgrs.hooks` | store commands that run as root | administrator password, every time | administrator password, every time |
@@ -118,7 +118,8 @@ Rules for the daemon:
    over a second bus connection, so nothing that callers send can get in the way of the replies. If it loses
    one of the two, it exits, and the next call starts a new instance. It does not accept file descriptors. A
    flood over many connections can still delay others for some seconds, because the messages queue in the bus.
-6. Secrets never reach logs, error messages or the `status` calls.
+6. Keys and configs never reach logs, error messages or the `status` calls. What the commands of a tunnel print
+   does, but without anything that looks like a key.
 7. A prompt only opens when the call carries the "allow interactive authorization" flag.
 
 ## Connecting and disconnecting
@@ -147,6 +148,10 @@ tunnel goes down, the local network stays unreachable until the tunnels that are
 
 An `up` that fails, or a `wg-quick` in a terminal, can still delete a rule just before `wg-quick down` wants to. That
 then fails halfway, and the daemon repeats it, including the `PreDown` hooks.
+
+A tunnel that something else failed to start, for example systemd at boot, is listed with the reason from its log
+for as long as systemd remembers the failure. Connecting, disconnecting or saving it in wgrs clears that. A
+`wg-quick up` in a terminal does not, because systemd does not hear of it.
 
 ## Archives
 

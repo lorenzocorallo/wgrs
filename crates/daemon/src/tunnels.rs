@@ -15,7 +15,7 @@ use futures_lite::future;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
-    fs,
+    fs, mem,
     rc::{Rc, Weak},
     sync::Arc,
     time::Duration,
@@ -45,6 +45,9 @@ pub struct Tunnels {
     rules: Mutex<Option<(TunnelName, Rules)>>,
     /// What this process is bringing up, and would give up on. `None` once it leaves.
     starting: RefCell<Option<BTreeSet<TunnelName>>>,
+    /// What [`Self::failures`] found, with the runs that it was about. Reading a log takes longer than
+    /// all the rest of a list.
+    failures: Mutex<HashMap<TunnelName, (Vec<u8>, String)>>,
 }
 
 /// Makes operations on one tunnel wait for each other.
@@ -118,6 +121,7 @@ impl Tunnels {
             full_tunnel: Mutex::new(()),
             rules: Mutex::new(None),
             starting: RefCell::new(Some(BTreeSet::new())),
+            failures: Mutex::default(),
         }
     }
 
@@ -349,17 +353,51 @@ impl Tunnels {
     /// What to tell the user about a failure: `reason` and what the unit printed, unless it did
     /// not run again since `before`.
     async fn explain(&self, unit: &str, before: Option<&UnitState>, reason: &str) -> String {
-        let log = match self.systemd.state(unit).await {
+        let run = match self.systemd.state(unit).await {
             Ok(now) if before.is_none_or(|before| before.active == "activating" || before.run != now.run) => {
-                systemd::log(&now.run).await
+                now.run
             }
-            _ => String::new(),
+            _ => Vec::new(),
         };
-        match (reason, log.as_str()) {
-            ("", "") => format!("wg-quick failed; see `journalctl -u {unit}`"),
-            ("", log) => log.into(),
-            (reason, "") => reason.into(),
-            (reason, log) => format!("{reason}: {log}"),
+        explain_run(unit, &run, reason).await
+    }
+
+    /// Why tunnels did not come up when something else started them, for example at boot.
+    ///
+    /// What is started here is not among them: whoever wanted it gets the reason, and then
+    /// [`Self::disconnect`] clears the failure of the unit.
+    pub async fn failures(&self) -> HashMap<TunnelName, String> {
+        // Calls that arrive meanwhile wait, instead of reading the same logs.
+        let mut known = self.failures.lock().await;
+        let mut old = mem::take(&mut *known);
+        let failed = self.systemd.failed().await.unwrap_or_else(|e| {
+            eprintln!("cannot list the units that failed: {}", error_text(e));
+            Vec::new()
+        });
+        for name in failed {
+            let unit = systemd::unit(&name);
+            let Ok(state) = self.systemd.state(&unit).await else { continue };
+            let ours = self.starting.borrow().as_ref().is_some_and(|starting| starting.contains(&name));
+            // It may have been cleared just now. And if it was active, it is stopping that failed.
+            if ours || state.active != "failed" || state.was_active {
+                continue;
+            }
+            let reason = match old.remove(&name) {
+                Some((run, reason)) if run == state.run => reason,
+                _ => explain_run(&unit, &state.run, "").await,
+            };
+            known.insert(name, (state.run, reason));
         }
+        known.iter().map(|(name, (_, reason))| (name.clone(), reason.clone())).collect()
+    }
+}
+
+async fn explain_run(unit: &str, run: &[u8], reason: &str) -> String {
+    let log = systemd::log(run).await;
+    match (reason, log.as_str()) {
+        ("", "") => format!("wg-quick failed; see `journalctl -u {unit}`"),
+        ("", log) => log.into(),
+        (reason, "") => reason.into(),
+        (reason, log) => format!("{reason}: {log}"),
     }
 }

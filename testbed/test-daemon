@@ -148,6 +148,7 @@ active() { info "$1" 1; }
 autostart() { info "$1" 2; }
 problem() { info "$1" 4; }
 etag() { info "$1" 5; }
+failure() { info "$1" 12; }
 up() { ip link show "$1" >/dev/null 2>&1; }
 mtime() { stat -c %y "$store/$1.conf"; }
 
@@ -196,7 +197,7 @@ is 'its file is private' '600 root:root' "$(stat -c '%a %U:%G' $store/two.conf)"
 is 'no temporary file is left' '' "$(find $store -name '.*' -type f)"
 is 'it is listed completely' \
   "$(jq -nc --arg key "$(wg pubkey <<<"$key")" --arg peer "$peer" --arg etag "$(etag_of "$text")" '["two", false, false, false, "", $etag, $key,
-    ["10.2.0.1/24", "fd02::1/64"], ["9.9.9.9", "example.org"], 5555, 1400, [[$peer, "192.0.2.1:51820", ["10.2.0.0/24"], 25, true]]]')" \
+    ["10.2.0.1/24", "fd02::1/64"], ["9.9.9.9", "example.org"], 5555, 1400, [[$peer, "192.0.2.1:51820", ["10.2.0.0/24"], 25, true]], ""]')" \
   "$(call tester ListTunnels | jq -c '.[] | select(.[0] == "two")')"
 is 'the list contains no secrets' 0 "$(call tester ListTunnels | grep -cF -e "$key" -e "$psk" || true)"
 is 'it can be read back' "$(jq -nc --arg text "$text"$'\n' '[["two", $text]]')" "$(call tester ReadConfigs as 1 two)"
@@ -384,8 +385,13 @@ cat >$store/hookfail.conf <<END
 $(config 10.7.0.1/24 10.7.0.0/24 $'PreUp = echo first problem >&2\nPreUp = echo "second problem: '"$key"$'" >&2; false')
 END
 # Older versions of wg-quick add that there is no interface to clean up.
-has 'the log explains it, without commands and keys' '?(first problem; )second problem: (key)?(; Unable to access *)' "$(connect hookfail)"
+problems='?(first problem; )second problem: (key)?(; Unable to access *)'
+has 'the log explains it, without commands and keys' "$problems" "$(connect hookfail)"
 no 'no interface is left' up hookfail
+is 'the list does not repeat it' '' "$(failure hookfail)"
+systemctl start wg-quick@hookfail 2>/dev/null || true
+has 'but has it if something else started the tunnel, as at boot' "$problems" "$(failure hookfail)"
+is 'until it is disconnected' '' "$(disconnect hookfail)$(failure hookfail)"
 printf '[Interface]\nPrivateKey = %s\n' "${key:0:30}" >$store/badkey.conf
 is 'a broken file is listed' "line 2: a key is 32 bytes encoded as 44 base64 characters ending in \`=\`" "$(problem badkey)"
 has 'it can be tried, and the error does not repeat the key' '*Key is not the correct length or format*' "$(connect badkey)"

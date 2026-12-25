@@ -22,6 +22,8 @@ pub struct Tunnel {
     pub summary: SharedString,
     /// What the filter looks at, in lower case.
     pub search: String,
+    /// [`TunnelInfo::failure`] as a sentence.
+    failure: Option<SharedString>,
     pub info: TunnelInfo,
 }
 
@@ -36,7 +38,8 @@ impl Tunnel {
         let search: Vec<_> =
             [&info.name].into_iter().chain(&info.addresses).chain(endpoints).map(String::as_str).collect();
         let search = search.join("\n").to_lowercase();
-        Self { name: info.name.clone().into(), summary, search, info }
+        let failure = (!info.failure.is_empty()).then(|| format::sentence(&info.failure).into());
+        Self { name: info.name.clone().into(), summary, search, failure, info }
     }
 }
 
@@ -121,7 +124,8 @@ pub struct Store {
     pub renaming: Option<(SharedString, SharedString)>,
     pending: HashMap<SharedString, Pending>,
     autostart: HashMap<SharedString, bool>,
-    /// Why the last attempt to connect failed.
+    /// Why the last attempt to connect failed. For attempts made here, because the daemon does not
+    /// remember them.
     failures: HashMap<SharedString, SharedString>,
     /// The etag of the config that a connected tunnel uses, if this window has stored another one since. Only a
     /// reminder: the next window does not know it.
@@ -216,7 +220,7 @@ impl Store {
     }
 
     pub fn failure(&self, name: &str) -> Option<&SharedString> {
-        self.failures.get(name)
+        self.failures.get(name).or_else(|| self.get(name)?.failure.as_ref())
     }
 
     /// To be called after storing another config for a tunnel. If it is connected, it goes on using the one
@@ -408,7 +412,9 @@ impl Store {
         for name in names {
             self.pending.insert(name.clone(), Pending { id: self.next_id, phase, reconnecting: false });
             self.failures.remove(name);
+            self.edit(name, |info| info.failure.clear());
         }
+        self.update_shown(cx);
         cx.notify();
         Some(self.next_id)
     }

@@ -47,6 +47,10 @@ pub struct TunnelInfo {
     /// 0 when not set.
     pub mtu: u32,
     pub peers: Vec<PeerInfo>,
+    /// Why it did not come up when something else than wgrs started it last, for example at boot. Empty
+    /// when it is active, and after wgrs tried to connect it, disconnected it or changed its config. An
+    /// attempt through wgrs that fails is only reported to the caller, see [`Outcome::error`].
+    pub failure: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]

@@ -32,6 +32,8 @@ pub struct UnitState {
     pub active: String,
     /// The invocation ID of the last run. Empty if there was none that systemd remembers.
     pub run: Vec<u8>,
+    /// Whether that run got as far as `active`.
+    pub was_active: bool,
 }
 
 impl UnitState {
@@ -43,6 +45,11 @@ impl UnitState {
 /// `wg-quick@NAME.service`
 pub fn unit(name: &TunnelName) -> String {
     format!("wg-quick@{name}.service")
+}
+
+/// The opposite of [`unit`].
+fn instance(unit: &str) -> Option<&str> {
+    unit.strip_prefix("wg-quick@")?.strip_suffix(".service")
 }
 
 /// The message of a D-Bus error without its technical name.
@@ -152,10 +159,24 @@ impl Systemd {
                 .body()
                 .deserialize()
         };
+        let started: u64 = get("InactiveExitTimestampMonotonic").await?.try_into()?;
+        let active: u64 = get("ActiveEnterTimestampMonotonic").await?.try_into()?;
         Ok(UnitState {
             active: get("ActiveState").await?.try_into()?,
             run: get("InvocationID").await?.try_into()?,
+            was_active: active >= started,
         })
+    }
+
+    /// Names of the tunnels whose unit failed. A single call for all of them.
+    pub async fn failed(&self) -> zbus::Result<Vec<TunnelName>> {
+        type Unit =
+            (String, String, String, String, String, String, OwnedObjectPath, u32, String, OwnedObjectPath);
+        let patterns = (&["failed"][..], &["wg-quick@*.service"][..]);
+        let reply = self.call("ListUnitsByPatterns", &patterns).await?.body();
+        let units: Vec<Unit> = reply.deserialize()?;
+        let name = |unit: Unit| TunnelName::new(instance(&unit.0)?).ok();
+        Ok(units.into_iter().filter_map(name).collect())
     }
 
     /// Links or unlinks a unit for the next boot. Call [`Self::reload`] afterwards.
@@ -184,8 +205,7 @@ pub fn enabled() -> BTreeSet<String> {
         }
         for link in fs::read_dir(path).into_iter().flatten().flatten() {
             let link = link.file_name();
-            let name = link.to_str().and_then(|l| l.strip_prefix("wg-quick@")?.strip_suffix(".service"));
-            names.extend(name.map(str::to_owned));
+            names.extend(link.to_str().and_then(instance).map(str::to_owned));
         }
     }
     names

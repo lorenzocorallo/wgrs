@@ -15,8 +15,8 @@
 //!
 //! Some of the tunnels misbehave: `unresolvable` never connects, `locked` acts as if the password
 //! prompt was dismissed and cannot be imported, `shared` is changed by somebody else right after it
-//! was opened, and `old-server` has a config with a problem: it connects, but cannot be disconnected or
-//! deleted. Tunnels with very long commands cannot be imported all at once.
+//! was opened, `office` failed at boot, and `old-server` has a config with a problem: it connects, but
+//! cannot be disconnected or deleted. Tunnels with very long commands cannot be imported all at once.
 
 use async_io::Timer;
 use std::{
@@ -45,13 +45,14 @@ struct Tunnel {
     config: String,
     autostart: bool,
     connected: Option<Instant>,
+    failure: &'static str,
     /// Counts the requests, so that a disconnect can end a connection attempt.
     request: u64,
 }
 
 impl Tunnel {
     fn new(name: &str, config: String) -> Self {
-        Self { name: name.into(), config, autostart: false, connected: None, request: 0 }
+        Self { name: name.into(), config, autostart: false, connected: None, failure: "", request: 0 }
     }
 
     fn connected(mut self, since: Duration) -> Self {
@@ -89,6 +90,7 @@ impl Tunnel {
             listen_port: interface.listen_port.unwrap_or(0),
             mtu: interface.mtu.unwrap_or(0),
             peers: peers.collect(),
+            failure: self.failure.into(),
         }
     }
 
@@ -158,6 +160,7 @@ impl Manager {
     async fn activate(&self, name: &str, active: bool) -> Result<(), String> {
         let request = self
             .with(name, |tunnel| {
+                tunnel.failure = "";
                 tunnel.request += 1;
                 tunnel.request
             })
@@ -260,6 +263,7 @@ impl Manager {
                 }
                 tunnel.name = name.clone();
                 tunnel.config = config;
+                tunnel.failure = "";
                 Ok((tunnel.etag(), tunnel.connected.is_some()))
             })??
         };
@@ -371,6 +375,7 @@ fn normal() -> Vec<Tunnel> {
         ),
     );
     office.autostart = true;
+    office.failure = "Temporary failure in name resolution: `vpn.example.com:51820'";
     vec![
         Tunnel::new(
             "home",

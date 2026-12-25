@@ -939,7 +939,16 @@ impl Render for Details {
             .on_action(cx.listener(|this, _: &NextPage, window, cx| this.step(10, window, cx)))
             .on_action(cx.listener(|this, _: &SelectFirst, window, cx| this.step(isize::MIN, window, cx)))
             .on_action(cx.listener(|this, _: &SelectLast, window, cx| this.step(isize::MAX, window, cx)))
-            .on_action(cx.listener(|this, _: &Open, _, cx| this.toggle_peer(this.cursor, cx)));
+            .on_action(cx.listener(|this, _: &Open, window, cx| {
+                this.toggle_peer(this.cursor, cx);
+                // How high it is now is only known after it was drawn.
+                cx.on_next_frame(window, |_, window, cx| {
+                    cx.on_next_frame(window, |this, _, cx| {
+                        this.reveal_cursor();
+                        cx.notify();
+                    });
+                });
+            }));
         match &self.shown[..] {
             [] => pane,
             [only] => {

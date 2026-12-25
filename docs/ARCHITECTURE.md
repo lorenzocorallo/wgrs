@@ -10,7 +10,7 @@ Three processes, one privilege boundary:
              exits when closed.                 │  D-Bus system bus
                                                 ├────┼──▶ wgrsd ──▶ /etc/wireguard/*.conf
  wgrs-tray   StatusNotifierItem and menu.     ──┘    │      │  ──▶ systemd: wg-quick@NAME.service
-             Resident, a few MB.                     │      └───▶ kernel: counters over netlink
+             Resident, a few MB.                     │      └───▶ kernel: counters, rules (netlink)
       │                                              │    polkit decides, per call and caller
       └── kernel: link events (unprivileged)         │
 ```
@@ -40,7 +40,8 @@ them, and connecting at boot is `systemctl enable`.
 holds no state that matters: the truth is in the file system, systemd and the kernel. A call that arrives
 while it leaves is still answered, but gets only three seconds, because the next instance has to wait. A
 tunnel that is not up by then is stopped: `wg-quick@.service` would try forever, and it is the daemon that
-gives up after 25 seconds.
+gives up after 25 seconds. Only a full tunnel that is going down is waited for, because of the routing rules
+(see below).
 
 **The tray is its own process.** A GPU-accelerated window costs hundreds of megabytes of mapped
 driver memory and needs a quarter of a second to appear. So the window process exits when the window
@@ -133,6 +134,19 @@ attempt that is still in progress.
 
 Two configs with a default route cannot come up at the same moment, because `wg-quick` looks for a
 free routing table without locking. The daemon serialises those and runs all others in parallel.
+
+They cannot go down at the same moment either. For each of them, `wg-quick` adds a rule that exempts networks
+with a route of their own, such as the local one. `wg-quick down` deletes this rule of all tunnels, and so does an
+`up` that fails late. So the daemon takes full tunnels down one after the other, and gives the rule back to those
+that had it just before. It gives it to no others: some users delete it in a hook, so that nothing can leave past
+the tunnel. A tunnel that is coming up at that moment loses its rule too, and gets it back unless it has a `PreUp`
+or `PostUp`, which may have deleted it on purpose.
+
+Nothing else is repaired. In that case, after a `wg-quick down` in a terminal, and when the daemon is killed while a
+tunnel goes down, the local network stays unreachable until the tunnels that are left are connected again.
+
+An `up` that fails, or a `wg-quick` in a terminal, can still delete a rule just before `wg-quick down` wants to. That
+then fails halfway, and the daemon repeats it, including the `PreDown` hooks.
 
 ## Archives
 

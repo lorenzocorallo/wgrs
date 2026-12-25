@@ -7,6 +7,7 @@ mod calls;
 mod counters;
 mod netlink;
 mod polkit;
+mod rules;
 mod service;
 mod store;
 mod systemd;

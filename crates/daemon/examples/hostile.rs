@@ -30,9 +30,12 @@ fn main() -> Result<()> {
                 async_io::Timer::after(Duration::from_secs(seconds.parse()?)).await;
                 println!("{}", message(daemon.list_tunnels().await.map(drop)));
             }
-            ["later", seconds, tunnel] => {
+            ["later", seconds, action @ ("connect" | "disconnect"), tunnel] => {
                 async_io::Timer::after(Duration::from_secs(seconds.parse()?)).await;
-                println!("{}", message(daemon.set_active(&[tunnel.to_owned()], true).await.map(drop)));
+                match daemon.set_active(&[tunnel.to_owned()], action == "connect").await {
+                    Ok(outcomes) => println!("answered: {}", outcomes[0].error),
+                    Err(e) => println!("{}", message(Err(e))),
+                }
             }
             ["hooks"] => hooks(&daemon).await?,
             ["descriptors"] => descriptors(&conn).await?,
@@ -42,8 +45,8 @@ fn main() -> Result<()> {
             ["latency", tunnel] => latency(&daemon, tunnel.to_owned()).await?,
             _ => {
                 return Err(
-                    "usage: hostile burst CALLS | later SECONDS [TUNNEL] | hooks | descriptors | flood CONNECTIONS SECONDS | \
-                            patient SECONDS | oversized | latency TUNNEL"
+                    "usage: hostile burst CALLS | later SECONDS [connect|disconnect TUNNEL] | hooks | descriptors | \
+                            flood CONNECTIONS SECONDS | patient SECONDS | oversized | latency TUNNEL"
                         .into(),
                 );
             }

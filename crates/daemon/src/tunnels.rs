@@ -5,6 +5,7 @@
 
 use crate::{
     counters::Counters,
+    rules::Rules,
     store,
     systemd::{self, Systemd, UnitState, error_text},
 };
@@ -20,7 +21,11 @@ use std::{
     time::Duration,
 };
 use wgrs_common::{dbus::CANCELLED, links};
-use wgrs_core::{TunnelName, parse};
+use wgrs_core::{
+    TunnelName,
+    config::{Config, HookKind},
+    parse,
+};
 
 /// How long the interface may take to come up. `wg-quick@.service` retries forever when a host name
 /// does not resolve.
@@ -32,9 +37,12 @@ pub struct Tunnels {
     /// Held while a full-tunnel config comes up. `wg-quick` picks a free routing table without
     /// locking, so two of them at the same time can pick the same one.
     full_tunnel: Mutex<()>,
-    /// Held while a full tunnel goes down. `wg-quick` deletes the routing rules of all full tunnels in a
-    /// loop, and fails when somebody else is faster. Not the lock above, because connecting can take long.
-    rules: Mutex<()>,
+    /// Held while a full tunnel goes down, until the routing rules of the others are restored.
+    /// `wg-quick` deletes such rules in a loop and fails when somebody else is faster. Not the lock
+    /// above, because connecting can take long.
+    ///
+    /// Has the full tunnel that is coming up, and the rules from before that.
+    rules: Mutex<Option<(TunnelName, Rules)>>,
     /// What this process is bringing up, and would give up on. `None` once it leaves.
     starting: RefCell<Option<BTreeSet<TunnelName>>>,
 }
@@ -72,16 +80,20 @@ fn is_active(name: &TunnelName) -> bool {
     links::active().is_ok_and(|active| active.contains(name.as_str()))
 }
 
+/// `None` if we do not understand the config. `wg-quick` may still be able to use it.
+fn config(name: &TunnelName) -> Option<Config> {
+    let parsed = parse(&store::read(name).ok()?.text);
+    parsed.is_valid().then_some(parsed.config)
+}
+
 /// Whether the config makes `wg-quick` send everything through the tunnel, with its routing rules.
 fn is_full_tunnel(name: &TunnelName) -> bool {
-    match store::read(name) {
-        Ok(stored) => {
-            let parsed = parse(&stored.text);
-            !parsed.is_valid() || parsed.config.is_full_tunnel()
-        }
-        // wg-quick may still be able to use it, and then it could be one.
-        Err(_) => true,
-    }
+    config(name).is_none_or(|config| config.is_full_tunnel())
+}
+
+/// The firewall mark of a tunnel that is up, if `wg-quick` can have made routing rules for it.
+fn mark(name: &TunnelName) -> Option<u32> {
+    Counters::open().ok()?.default_route_mark(name.as_str())
 }
 
 impl Slot {
@@ -104,7 +116,7 @@ impl Tunnels {
             systemd,
             slots: RefCell::default(),
             full_tunnel: Mutex::new(()),
-            rules: Mutex::new(()),
+            rules: Mutex::new(None),
             starting: RefCell::new(Some(BTreeSet::new())),
         }
     }
@@ -136,12 +148,9 @@ impl Tunnels {
 
     pub async fn connect(&self, name: &TunnelName, turn: &Turn) -> Result<(), String> {
         let unit = systemd::unit(name);
-        let _alone = if is_full_tunnel(name) {
-            let interrupted = async {
-                turn.slot.interrupted(turn.interruptions).await;
-                Err(self.cancelled())
-            };
-            Some(future::or(interrupted, async { Ok(self.full_tunnel.lock().await) }).await?)
+        let is_full_tunnel = is_full_tunnel(name);
+        let _alone = if is_full_tunnel {
+            Some(self.unless_interrupted(turn, self.full_tunnel.lock()).await?)
         } else {
             None
         };
@@ -155,6 +164,10 @@ impl Tunnels {
             // an active unit does nothing, and `wg-quick up` refuses if there is an interface.
             self.disconnect(name, turn).await?;
         }
+        if is_full_tunnel {
+            let mut connecting = self.unless_interrupted(turn, self.rules.lock()).await?;
+            *connecting = Some((name.clone(), Rules::read()));
+        }
         if !self.starting.borrow_mut().as_mut().is_some_and(|starting| starting.insert(name.clone())) {
             return Err(self.cancelled());
         }
@@ -162,7 +175,34 @@ impl Tunnels {
         if let Some(starting) = self.starting.borrow_mut().as_mut() {
             starting.remove(name);
         }
+        if is_full_tunnel {
+            self.came_up(name, started.is_ok()).await;
+        }
         started
+    }
+
+    async fn unless_interrupted<T>(&self, turn: &Turn, wait: impl Future<Output = T>) -> Result<T, String> {
+        let interrupted = async {
+            turn.slot.interrupted(turn.interruptions).await;
+            Err(self.cancelled())
+        };
+        future::or(interrupted, async { Ok(wait.await) }).await
+    }
+
+    /// Another full tunnel that went down meanwhile may have taken the exemption of this one. But if it has
+    /// commands of its own, they may have deleted it on purpose, and then it stays as it is.
+    async fn came_up(&self, name: &TunnelName, connected: bool) {
+        let mut connecting = self.rules.lock().await;
+        let Some((_, before)) = connecting.take() else { return };
+        let runs_no_commands = |config: Config| {
+            !config.interface.hooks.iter().any(|h| matches!(h.kind, HookKind::PreUp | HookKind::PostUp))
+        };
+        if connected
+            && config(name).is_some_and(runs_no_commands)
+            && let Some(mark) = mark(name)
+        {
+            before.restore_new(mark);
+        }
     }
 
     /// Why an attempt to connect was given up.
@@ -203,7 +243,7 @@ impl Tunnels {
                 }
                 let error = self.explain(unit, Some(before), "").await;
                 // `wg-quick up` removes what it made before it fails, in the same way as `wg-quick down`,
-                // so it can fail at that too, and the interface stays up without its rules.
+                // so it can fail at that too and also takes rules from others.
                 self.disconnect(name, turn).await?;
                 Err(error)
             }
@@ -223,7 +263,9 @@ impl Tunnels {
     }
 
     /// Stops what is still starting, before this process leaves: nobody else would give up on it.
-    /// Does not wait until it is down. From now on nothing can be connected.
+    /// From now on nothing can be connected.
+    ///
+    /// Waits only for a full tunnel that is going down: nobody else would restore the rules either.
     pub async fn abandon(&self) {
         for name in self.starting.take().into_iter().flatten() {
             // If it is up, only the caller does not know yet.
@@ -233,17 +275,38 @@ impl Tunnels {
                 self.systemd.abandon(&systemd::unit(&name)).await;
             }
         }
+        self.rules.lock().await;
     }
 
     pub async fn disconnect(&self, name: &TunnelName, _turn: &Turn) -> Result<(), String> {
         // The config may be another one than when the tunnel came up.
-        let routes_everything =
-            || Counters::open().is_ok_and(|mut c| c.default_route_mark(name.as_str()).is_some());
-        if !is_full_tunnel(name) && !routes_everything() {
+        let own_mark = mark(name);
+        if own_mark.is_none() && !is_full_tunnel(name) {
             return self.keep_disconnecting(name).await;
         }
-        let _alone = self.rules.lock().await;
-        self.keep_disconnecting(name).await
+        let connecting = self.rules.lock().await;
+        let mut before = match &*connecting {
+            // `wg-quick up` has already deleted rules, if it failed.
+            Some((connecting, before)) if connecting == name => before.clone(),
+            // Whether that one gets an exemption is not decided yet, see `Self::came_up`. Its rules can look
+            // like those of a tunnel that was there before, because `wg-quick` uses free numbers again. It has
+            // its mark before it has rules, so look for that afterwards.
+            Some((connecting, before)) => {
+                let rules = Rules::read().also_in(before);
+                match mark(connecting) {
+                    Some(mark) => rules.without(mark),
+                    None => rules,
+                }
+            }
+            None => Rules::read(),
+        };
+        let result = self.keep_disconnecting(name).await;
+        // The one that is coming up can have the same mark by now.
+        if let (Ok(()), Some(mark)) = (&result, own_mark) {
+            before = before.without(mark);
+        }
+        before.restore();
+        result
     }
 
     async fn keep_disconnecting(&self, name: &TunnelName) -> Result<(), String> {

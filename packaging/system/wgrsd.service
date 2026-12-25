@@ -21,8 +21,8 @@ PrivateTmp=yes
 PrivateDevices=yes
 UMask=0077
 
-# Traffic counters need CAP_NET_ADMIN in the host's network namespace, over netlink. Everything
-# else, such as starting units, goes over the system bus, which is a unix socket.
+# Traffic counters and the repair of routing rules need CAP_NET_ADMIN in the host's network namespace,
+# over netlink. Everything else, such as starting units, goes over the system bus, which is a unix socket.
 CapabilityBoundingSet=CAP_NET_ADMIN
 NoNewPrivileges=yes
 RestrictAddressFamilies=AF_UNIX AF_NETLINK

@@ -290,13 +290,66 @@ is 'deleting active tunnels at the same time' true "$(call tester DeleteTunnels 
 is 'takes them down' '' "$(wg show interfaces)"
 
 section 'Several full tunnels'
+# A rule of wg-quick exempts networks that have a route of their own, such as the local one. When a full
+# tunnel goes down, wg-quick deletes this rule for all of them.
+ip link add lan type dummy
+ip address add 192.168.10.1/24 dev lan
+ip address add fd10::1/64 dev lan
+ip link set lan up
+# The interfaces for the local network and for the rest, with IPv4 and IPv6
+routes() { for to in 192.168.10.2 fd10::2 192.0.2.1 2001:db8::1; do ip route get $to | grep -oP 'dev \K\S+'; done | paste -sd' '; }
 everything='0.0.0.0/0, ::/0'
 names=(full1 full2 full3 full4 full5)
 for i in 1 2 3 4 5; do save tester "full$i" "$(config "10.10.$i.1/32, fd10:$i::1/128" "$everything")" >/dev/null; done
+is 'switching from one to another' '' "$(connect full1)$(connect full2)$(disconnect full1)"
+is 'leaves the local network reachable' 'lan lan full2 full2' "$(routes)"
+config 10.10.6.1/32 0.0.0.0/0 'PostUp = false' >$store/late.conf
+wrong=0
+for i in 1 2 3 4; do
+  connect full1 >/dev/null
+  connect late >/dev/null &
+  sleep 0.0$((2 * i))
+  disconnect full1 >/dev/null
+  wait
+  [[ "$(routes) $(wg show interfaces)" == 'lan lan full2 full2 full2' ]] || wrong=$((wrong + 1))
+done
+is 'also when a third one fails to connect meanwhile' 0 "$wrong"
 is 'connecting five' true "$(call tester SetActive asb 5 "${names[@]}" true | jq 'all(.[1] == "")')"
 is 'and disconnecting them at once' true "$(call tester SetActive asb 5 "${names[@]}" false | jq 'all(.[1] == "")')"
 is 'takes all of them down' '' "$(wg show interfaces)"
-call tester DeleteTunnels as 5 "${names[@]}" >/dev/null
+for i in 1 2 3; do connect full$i >/dev/null; done
+is 'one after the other' 'lan lan full2 full2, lan lan full1 full1' "$(disconnect full3)$(routes), $(disconnect full2)$(routes)"
+# The first one deletes the rule of the second one after that has come up.
+config 10.10.8.1/32 "$everything" 'PreDown = sleep 1' >$store/slowdown.conf
+disconnect full1 >/dev/null
+connect slowdown >/dev/null
+connect full1 >/dev/null &
+sleep 0.05
+is 'one goes down while another comes up' '' "$(disconnect slowdown)"
+wait
+is 'which gets its rule back' 'lan lan full1 full1' "$(routes)"
+printf '#!/bin/sh\nfor f in -4 -6; do ip $f rule delete table main suppress_prefixlength 0; done\n' >"$work/lan-lock"
+config 10.10.7.1/32 "$everything" "PostUp = sh $work/lan-lock" >$store/strict.conf
+is 'if a command keeps the local network in the tunnel' '' "$(connect strict)$(connect full2)"
+is 'it stays there without a tunnel from after it' 'strict strict strict strict' "$(disconnect full2)$(routes)"
+is 'without one from before it' 'strict strict strict strict' "$(disconnect full1)$(routes)"
+connect late >/dev/null
+is 'and after one that failed' 'strict strict strict strict' "$(routes)"
+# wg-quick gives the numbers of a tunnel that went down to the next one.
+config 10.10.9.1/32 "$everything" "PreUp = sleep 1
+PostUp = sleep 0.5; sh $work/lan-lock" >$store/again.conf
+disconnect strict >/dev/null
+connect slowdown >/dev/null
+connect full2 >/dev/null
+connect again >"$work/again" &
+sleep 0.2
+disconnect full2 >/dev/null
+for i in {1..100}; do [[ $( (ip rule; ip -6 rule) | grep -c fwmark) == 4 ]] && break; sleep 0.05; done
+sleep 0.1
+disconnect slowdown >/dev/null
+wait
+is 'and if it gets the numbers of one that went down meanwhile' 'again again again again' "$(cat "$work/again")$(routes)"
+call tester DeleteTunnels as 7 again strict slowdown late full3 full4 full5 >/dev/null
 
 section 'Changes made in a terminal'
 yes 'wg-quick up' wg-quick up near
@@ -557,6 +610,9 @@ section 'Leaving and coming back'
 echo secret >$store/.wgrs-7.tmp
 config 10.7.0.1/24 10.7.0.0/24 'PreUp = sleep 60' >$store/stuck.conf
 config 10.7.1.1/24 10.7.1.0/24 'PostUp = sleep 8' >$store/slow.conf
+config 10.10.1.1/32 "$everything" 'PreDown = sleep 5' >$store/full1.conf
+connect full1 >/dev/null
+connect full2 >/dev/null
 pid=$(systemctl show -P MainPID wgrsd)
 latency=$(as tester hostile latency crlf | paste -sd' ')
 wakeups() { cat "/proc/$pid"/task/*/status | awk '/ctxt_switches/ { n += $2 } END { print n }'; }
@@ -575,8 +631,9 @@ if pgrep -x dbus-broker >/dev/null; then
   # Calls that the bus passes on just before it hears that the daemon leaves. Freeze the bus while both are
   # sent, the calls last, because the bus goes on with what came last. (With dbus-daemon it is random.)
   as tester hostile later 8 >"$work/late" 2>&1 &
-  as tester hostile later 8 stuck >"$work/late-stuck" 2>&1 &
-  as tester hostile later 8 slow >"$work/late-slow" 2>&1 &
+  as tester hostile later 8 connect stuck >"$work/late-stuck" 2>&1 &
+  as tester hostile later 8 connect slow >"$work/late-slow" 2>&1 &
+  as tester hostile later 8 disconnect full1 >"$work/late-full1" 2>&1 &
   sleep 1.5
   pkill -STOP -u dbus -x dbus-broker
   sleep 9
@@ -584,11 +641,11 @@ if pgrep -x dbus-broker >/dev/null; then
   wait
   is 'a call in the last moment is answered' ok "$(cat "$work/late")"
   leaves
-  for name in stuck slow; do
-    has "connecting $name takes too long" '*disconnected*' "$(cat "$work/late-$name")"
-  done
+  # This takes longer than such calls may, but nobody else would restore the rules of the other one.
+  is 'but not before a full tunnel is down and the local network reachable' 'answered:  lan lan full2 full2' "$(cat "$work/late-full1") $(routes)"
+  has 'connecting takes too long' '*disconnected*' "$(cat "$work/late-slow")"
   yes 'a tunnel that is up by then stays up' until_true systemctl is-active wg-quick@slow
-  is 'one that is not is given up' failed "$(systemctl is-active wg-quick@stuck)"
+  is 'one that is not is given up' 'answered: the wgrs service is stopping inactive' "$(cat "$work/late-stuck") $(systemctl is-active wg-quick@stuck)"
 else
   sleep 5
   leaves
@@ -596,6 +653,8 @@ fi
 is 'the daemon is started again by a call' true "$(call tester ListTunnels | jq 'length > 0')"
 no 'as a new process' test "$pid" = "$(systemctl show -P MainPID wgrsd)"
 no 'which cleans up after a crash' test -e $store/.wgrs-7.tmp
+disconnect full1 >/dev/null
+disconnect full2 >/dev/null
 systemctl stop wgrsd
 systemctl stop wg-quick@slow
 rm -r $store

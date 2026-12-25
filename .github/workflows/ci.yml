@@ -69,16 +69,19 @@ jobs:
           persist-credentials: false
           # The number of commits is a part of the version.
           fetch-depth: 0
-      - name: Install rustup, the toolchain from rust-toolchain.toml, and nfpm
+      - name: Install rustup, nfpm and cargo-about
         run: |
           mkdir "$RUNNER_TEMP/tools" && cd "$RUNNER_TEMP/tools"
           curl -fsSLO https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init
           curl -fsSL -o nfpm.tar.gz https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz
+          curl -fsSL -o about.tar.gz https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-x86_64-unknown-linux-musl.tar.gz
           sha256sum -c <<EOF
           dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13  rustup-init
           494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15  nfpm.tar.gz
+          3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4  about.tar.gz
           EOF
           tar -xf nfpm.tar.gz nfpm
+          tar -xf about.tar.gz --strip-components=1 --wildcards '*/cargo-about'
           chmod +x rustup-init
           ./rustup-init -y --no-modify-path --default-toolchain none
           printf '%s\n' "$PWD" "$HOME/.cargo/bin" >>"$GITHUB_PATH"
@@ -91,6 +94,7 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           rustup toolchain install
           WGRS_VERSION=$(packaging/version) cargo build --workspace --release --locked
+          cargo about generate --locked --fail packaging/licenses.hbs -o target/release/third-party.txt
       - name: Make the packages, and older ones to upgrade from
         run: |
           packaging/package.sh packages/new

@@ -1,0 +1,20 @@
+# For the licenses of our dependencies in the packages, see packaging/licenses.hbs. The list is the one
+# in deny.toml, in the order in which we choose where a crate offers several.
+targets = ["x86_64-unknown-linux-gnu"]
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+accepted = [
+  "MIT",
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "MPL-2.0",
+  "0BSD",
+  "CC0-1.0",
+  "Unlicense",
+  "GPL-3.0-only",
+]

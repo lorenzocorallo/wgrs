@@ -148,9 +148,9 @@ it down by hand. Connecting then starts from scratch: stop first, then start. Tu
 disconnected.
 
 `wg-quick@.service` waits forever for a DNS name that does not resolve. The daemon gives up after a
-deadline, stops the unit and returns the relevant lines of its log. Once the interface is up, `wg-quick` gets ten
-more minutes, because it can have thousands of routes to add. Disconnecting a tunnel cancels an attempt that is
-still in progress.
+deadline, stops the unit and returns the relevant lines of its log. If the interface did come up, it waits
+longer, almost two minutes, because `wg-quick` can have thousands of routes to add. Disconnecting a tunnel cancels an
+attempt that is still in progress.
 
 Two configs with a default route cannot come up at the same moment, because `wg-quick` looks for a
 free routing table without locking. The daemon serialises those and runs all others in parallel.

@@ -31,6 +31,11 @@ use wgrs_core::{
 /// does not resolve.
 const CONNECT_DEADLINE: Duration = Duration::from_secs(25);
 
+/// How long all of it may take if the interface did come up. `wg-quick` adds one route after the other, about 300
+/// in a second, and some configs have thousands. But a command in `PostUp` may never end. Less than what
+/// [`Systemd`] waits for a job, because it does not know the reason.
+const FINISH_DEADLINE: Duration = Duration::from_secs(110);
+
 pub struct Tunnels {
     pub systemd: Systemd,
     slots: RefCell<HashMap<TunnelName, Weak<Slot>>>,
@@ -70,7 +75,8 @@ pub struct Turn {
 enum Attempt {
     Done(zbus::Result<()>),
     Interrupted,
-    TimedOut,
+    /// With the reason.
+    TimedOut(String),
 }
 
 /// Whether there is a WireGuard interface with this name, even if it is only half configured.
@@ -232,15 +238,23 @@ impl Tunnels {
         };
         let timeout = async {
             async_io::Timer::after(CONNECT_DEADLINE).await;
-            if is_active(name) {
-                // The name was resolved. `wg-quick` needs its time to add thousands of routes.
-                future::pending::<()>().await;
+            if !is_active(name) {
+                return Attempt::TimedOut(format!(
+                    "no connection within {} seconds",
+                    CONNECT_DEADLINE.as_secs()
+                ));
             }
-            Attempt::TimedOut
+            // The name was resolved.
+            async_io::Timer::after(FINISH_DEADLINE - CONNECT_DEADLINE).await;
+            Attempt::TimedOut(format!("wg-quick did not finish within {} seconds", FINISH_DEADLINE.as_secs()))
         };
         match future::or(future::or(interrupted, attempt), timeout).await {
-            Attempt::Done(done) => {
-                done.map_err(error_text)?;
+            Attempt::Done(Err(error)) => {
+                // systemd may still be at it.
+                let _ = self.disconnect(name, turn).await;
+                Err(error_text(error))
+            }
+            Attempt::Done(Ok(())) => {
                 let failed = self.systemd.state(unit).await.map_err(error_text)?.active == "failed";
                 if is_active(name) && !failed {
                     return Ok(());
@@ -255,10 +269,9 @@ impl Tunnels {
                 self.disconnect(name, turn).await?;
                 Err(self.cancelled())
             }
-            Attempt::TimedOut => {
+            Attempt::TimedOut(reason) => {
                 // Before stopping, because systemd then forgets the run, and wg-quick complains
                 // about being killed.
-                let reason = format!("no connection within {} seconds", CONNECT_DEADLINE.as_secs());
                 let error = self.explain(unit, Some(before), &reason).await;
                 self.disconnect(name, turn).await?;
                 Err(error)

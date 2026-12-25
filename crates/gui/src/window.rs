@@ -8,8 +8,8 @@ use crate::{
 };
 use futures::StreamExt as _;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, Entity, GraphicalEnvironment, QuitMode, Task, Window,
-    WindowBounds, WindowDecorations, WindowOptions, WindowingRequest, px, size,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Entity, GraphicalEnvironment, Point, QuitMode,
+    Task, Window, WindowBounds, WindowDecorations, WindowOptions, WindowingRequest, px, size,
 };
 use std::process;
 use wgrs_common::{APP_ID, settings::Settings};
@@ -55,10 +55,13 @@ fn open(
     cx: &mut App,
     shell: impl FnOnce(&mut Window, &mut App) -> Entity<Shell> + 'static,
 ) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Shell>)>> {
+    // The compositor decides about the place, and in a tiling layout about the size, too.
+    let bounds =
+        bounds.unwrap_or(WindowBounds::Windowed(Bounds::new(Point::default(), size(px(960.), px(640.)))));
     let options = WindowOptions {
         titlebar: None,
         app_id: Some(APP_ID.into()),
-        window_bounds: bounds,
+        window_bounds: Some(bounds),
         window_decorations: Some(WindowDecorations::Server),
         window_min_size: Some(size(px(320.), px(280.))),
         ..Default::default()

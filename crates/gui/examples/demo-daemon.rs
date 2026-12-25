@@ -8,7 +8,8 @@
 //! It starts a private message bus, serves made-up tunnels from memory and runs the given command
 //! with `DBUS_SYSTEM_BUS_ADDRESS` pointing there. Without a command it prints the address and
 //! waits. Scenarios: `normal`, `empty`, `many` (500 tunnels), `peers` (one of them with 2000 peers),
-//! `denied` (every call is refused) and `absent` (the service is not installed).
+//! `extremes` (the longest texts there can be, and nothing at all), `denied` (every call is refused) and
+//! `absent` (the service is not installed).
 //!
 //! The settings and the session bus are the real ones, so close a running wgrs first, and set
 //! `XDG_CONFIG_HOME` to keep your settings as they are.
@@ -39,6 +40,9 @@ use wgrs_core::{SecretKey, TunnelName, parse};
 use zbus::{DBusError as _, object_server::SignalEmitter};
 
 type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// As long and wide as a name can be, and it cannot connect.
+const LONGEST: &str = "WWWWWWWWWWWWWWW";
 
 struct Tunnel {
     name: String,
@@ -110,7 +114,7 @@ impl Tunnel {
                 false => (mean * (time + 0.6 * swing(23.) + 0.35 * swing(7.) + 40. * burst(47.))) as u64,
             };
             let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-            let silent = index % 5 == 3;
+            let silent = index % 5 == 3 || self.name == "no-answer";
             PeerStats {
                 public_key: peer.public_key,
                 endpoint: if silent { String::new() } else { format!("203.0.113.{}:51820", index + 10) },
@@ -179,6 +183,11 @@ impl Manager {
                 return Err("wg-quick: the interface is busy".into());
             }
             return self.with(name, |tunnel| tunnel.connected = None).map_err(|error| error.to_string());
+        }
+        if name == LONGEST {
+            // As much as wgrsd takes from the log of a unit.
+            let line = format!("Error: {}", "/very-long-path".repeat(20));
+            return Err([&line[..200]; 3].join("; "));
         }
         let steps = if name == "unresolvable" { 80 } else { 10 };
         for _ in 0..steps {
@@ -429,6 +438,25 @@ fn normal() -> Vec<Tunnel> {
     ]
 }
 
+fn extremes() -> Vec<Tunnel> {
+    let host = ["a-host-with-the-longest-name-that-a-label-can-have-in-the-dns"; 3].join(".");
+    let peer = format!("Endpoint = {host}.example.com:51820\nAllowedIPs = 0.0.0.0/0, ::/0");
+    let address = "2001:db8:1111:2222:3333:4444:5555";
+    let interface = format!(
+        "Address = {address}:6666/128, {address}:7777/128\nDNS = {address}:8888, {address}:9999, {host}"
+    );
+    let connected = |name: &str| {
+        Tunnel::new(name, config(&interface, &[&peer, &peer])).connected(Duration::from_secs(9e8 as u64))
+    };
+    vec![
+        Tunnel::new(LONGEST, config(&interface, &[&peer, &peer])),
+        connected("MMMMMMMMMMMMMMM"),
+        Tunnel::new("no-answer", config(&interface, &[&peer])).connected(Duration::from_secs(60)),
+        Tunnel::new("no-peers", config("Address = 10.0.0.1/24", &[])).connected(Duration::from_secs(60)),
+        Tunnel::new("nothing", config("", &[])),
+    ]
+}
+
 fn many() -> Vec<Tunnel> {
     let tunnel = |n: usize| {
         let config = config(
@@ -459,6 +487,7 @@ fn main() -> Result<ExitCode, Box<dyn error::Error>> {
         "normal" => normal(),
         "many" => many(),
         "peers" => peers(),
+        "extremes" => extremes(),
         "empty" | "denied" | "absent" => Vec::new(),
         other => return Err(format!("unknown scenario {other}").into()),
     };

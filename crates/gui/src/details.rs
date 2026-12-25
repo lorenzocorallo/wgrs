@@ -45,8 +45,8 @@ use std::{
 };
 use wgrs_common::dbus::{PeerInfo, PeerStats, TunnelStats};
 
-/// Longer lines would be hard to follow from label to value.
-const MAX_WIDTH: Pixels = px(880.);
+/// Longer lines would be hard to follow from label to value. In a larger window the column is in the middle.
+const MAX_WIDTH: Pixels = px(944.);
 /// List items before the peers.
 const SECTIONS: usize = 2;
 const LABEL: Pixels = px(128.);
@@ -165,10 +165,9 @@ impl Details {
 
     fn update(&mut self, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
-        let shown: Vec<_> = self
-            .names
-            .iter()
-            .filter_map(|name| store.get(name))
+        let names: HashSet<_> = self.names.iter().collect();
+        let tunnels = store.tunnels().iter().filter(|tunnel| names.contains(&tunnel.name));
+        let shown: Vec<_> = tunnels
             .map(|tunnel| Shown {
                 tunnel: tunnel.clone(),
                 phase: store.phase(tunnel),
@@ -300,6 +299,7 @@ impl Details {
         div().flex_none().border_b_1().border_color(edge).child(
             h_flex()
                 .max_w(MAX_WIDTH + margin(window) * 2.)
+                .mx_auto()
                 .flex_wrap()
                 .items_start()
                 .gap_x_4()
@@ -355,6 +355,8 @@ impl Details {
         let store = self.store.clone();
         let connect = Button::new("connect")
             .track_focus(&self.focus)
+            // For all three words, so that the buttons next to it stay where they are.
+            .w(px(96.))
             .label(match phase {
                 Phase::Connecting => "Cancel",
                 _ if phase.is_on() => "Disconnect",
@@ -381,7 +383,7 @@ impl Details {
         let width = content_width(window).min(MAX_WIDTH + margin(window) * 2.) - margin(window) * 2.;
         let item = match index {
             0 => {
-                let traffic = (only.phase == Phase::Connected).then(|| self.traffic(only, width, cx));
+                let traffic = (only.phase == Phase::Connected).then(|| self.traffic(only, cx));
                 let banners = self.banners(only, cx).into_iter().map(IntoElement::into_any_element);
                 let parts: Vec<_> = banners.chain(traffic).collect();
                 let has_parts = !parts.is_empty();
@@ -396,7 +398,7 @@ impl Details {
                 },
             },
         };
-        let item = item.w_full().max_w(MAX_WIDTH);
+        let item = item.w_full().max_w(MAX_WIDTH).mx_auto();
         div().px(margin(window)).w_full().child(item).into_any_element()
     }
 
@@ -430,51 +432,37 @@ impl Details {
         [problem, changes, failure, traffic].into_iter().flatten().collect()
     }
 
-    fn traffic(&self, only: &Shown, width: Pixels, cx: &App) -> AnyElement {
+    fn traffic(&self, only: &Shown, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let traffic = self.traffic.get(only.tunnel.name.as_str());
-        let quiet = |text: String| div().text_xs().text_color(theme.muted_foreground).child(text);
-        let rate = |label: &'static str, mark: Div, rate: Option<f64>, total: Option<u64>| {
-            let (number, unit) = rate
-                .map(format::rate)
-                .unwrap_or_else(|| "– ".into())
-                .split_once(' ')
-                .map_or_else(Default::default, |(number, unit)| (number.to_owned(), unit.to_owned()));
+        let rate = traffic.and_then(|traffic| traffic.rate);
+        // The number is what people look for, and the unit only explains it.
+        let cell = |label: Div, value: Option<String>, detail: String| {
+            let value = value.unwrap_or_else(|| "–".into());
+            let (number, unit) = value.split_once(' ').unwrap_or((&value, ""));
+            let number = div()
+                .text_size(px(24.))
+                .line_height(px(32.))
+                .font_medium()
+                .font_features(tabular())
+                .child(number.to_owned());
             v_flex()
                 .flex_1()
                 .min_w(px(128.))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(mark)
-                        .child(div().text_sm().text_color(theme.sidebar_foreground).child(label)),
-                )
+                .child(label.gap_2().text_sm().text_color(theme.sidebar_foreground))
                 .child(
                     h_flex()
                         .items_baseline()
                         .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(24.))
-                                .line_height(px(32.))
-                                .font_medium()
-                                .font_features(tabular())
-                                .child(number),
-                        )
-                        .child(div().text_sm().text_color(theme.muted_foreground).child(unit)),
+                        .child(number)
+                        .child(div().text_sm().text_color(theme.muted_foreground).child(unit.to_owned())),
                 )
-                .child(
-                    quiet(
-                        total.map_or_else(String::new, |total| format!("{} in total", format::bytes(total))),
-                    )
-                    .h_4(),
-                )
+                .child(div().h_4().text_xs().text_color(theme.muted_foreground).child(detail))
         };
-        let handshake = match traffic {
-            Some(Traffic { last_handshake: 0, .. }) => "None yet".into(),
-            Some(traffic) => format::age(traffic.last_handshake),
-            None => String::new(),
+        let total = |count: Option<u64>| {
+            count.map(|count| format!("{} in total", format::bytes(count))).unwrap_or_default()
         };
+        let no_answer = traffic.is_some_and(|traffic| traffic.last_handshake == 0);
         let numbers = h_flex()
             .flex_wrap()
             .items_start()
@@ -482,31 +470,22 @@ impl Details {
             .gap_y_3()
             .px_4()
             .pt(px(14.))
-            .child(rate(
-                "Receiving",
-                div().w_2().h_2().rounded(px(2.)).bg(live(cx)),
-                traffic.and_then(|traffic| traffic.rate).map(|rate| rate.received),
-                traffic.map(|traffic| traffic.total.received),
+            .child(cell(
+                // The same marks as in the chart.
+                h_flex().child(div().size_2().rounded(px(2.)).bg(live(cx))).child("Receiving"),
+                rate.map(|rate| format::rate(rate.received)),
+                total(traffic.map(|traffic| traffic.total.received)),
             ))
-            .child(rate(
-                "Sending",
-                div().w_2().h(px(2.)).rounded(px(1.)).bg(theme.chart_2),
-                traffic.and_then(|traffic| traffic.rate).map(|rate| rate.sent),
-                traffic.map(|traffic| traffic.total.sent),
+            .child(cell(
+                h_flex().child(div().w_2().h(px(2.)).rounded_full().bg(theme.chart_2)).child("Sending"),
+                rate.map(|rate| format::rate(rate.sent)),
+                total(traffic.map(|traffic| traffic.total.sent)),
             ))
-            .child(
-                v_flex()
-                    .when(width >= px(460.), |last| last.items_end())
-                    .child(div().text_sm().text_color(theme.sidebar_foreground).child("Last handshake"))
-                    .child(
-                        div()
-                            .text_sm()
-                            .line_height(px(32.))
-                            .font_features(tabular())
-                            .text_color(theme.muted_foreground)
-                            .child(handshake),
-                    ),
-            );
+            .child(cell(
+                h_flex().child("Last handshake"),
+                traffic.filter(|_| !no_answer).map(|traffic| format::age(traffic.last_handshake)),
+                if no_answer { "No peer has answered yet".into() } else { String::new() },
+            ));
         let panel = panel(cx)
             .overflow_hidden()
             .child(numbers)
@@ -854,7 +833,8 @@ impl Render for Details {
             several => {
                 let title = format!("{} tunnels selected", several.len());
                 let more = more_button().dropdown_menu_with_anchor(Anchor::TopRight, more_menu);
-                let actions = switch_buttons(self.names.clone(), &self.store, cx);
+                let phases: Vec<_> = several.iter().map(|shown| shown.phase).collect();
+                let actions = switch_buttons(&self.names, &phases, &self.store);
                 let actions = actions.map(IntoElement::into_any_element);
                 let actions = [more.into_any_element()].into_iter().chain(actions);
                 pane.child(self.header(title, self.several_state(cx), actions, window, cx))

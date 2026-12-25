@@ -226,6 +226,7 @@ impl RenderOnce for Copy {
             .min_w_0()
             // The text stays where it would be without all this.
             .mx(px(-6.))
+            .my(px(-1.))
             .pl(px(5.))
             .pr(px(5.))
             .gap_1p5()

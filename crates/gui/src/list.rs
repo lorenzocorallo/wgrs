@@ -356,9 +356,13 @@ impl TunnelList {
 
         let selected = self.selected.len();
         if selected > 1 && is_narrow(window) {
+            let store = self.store.read(cx);
+            let rows = self.rows.iter().filter(|tunnel| self.selection.contains(&tunnel.name));
+            let phases: Vec<_> = rows.map(|tunnel| store.phase(tunnel)).collect();
+            let buttons = switch_buttons(&self.selected, &phases, &self.store);
             return footer
                 .child(div().flex_1().child(format!("{selected} selected")))
-                .children(switch_buttons(self.selected.clone(), &self.store, cx).map(|button| button.small()))
+                .children(buttons.map(|button| button.small()))
                 .child(more_button().small().dropdown_menu_with_anchor(Anchor::BottomRight, more_menu))
                 .into_any_element();
         }
@@ -409,14 +413,11 @@ impl TunnelList {
 }
 
 /// For several tunnels at once. The primary one does the same as the space bar.
-pub fn switch_buttons(names: Vec<SharedString>, store: &Entity<Store>, cx: &App) -> [Button; 2] {
-    let known = store.read(cx);
-    let phases: Vec<_> =
-        names.iter().filter_map(|name| known.get(name)).map(|tunnel| known.phase(tunnel)).collect();
+pub fn switch_buttons(names: &[SharedString], phases: &[Phase], store: &Entity<Store>) -> [Button; 2] {
     let any_on = phases.iter().any(|phase| phase.is_on());
     let any_off = phases.iter().any(|phase| !phase.is_on() && *phase != Phase::Deleting);
     let set = |active: bool| {
-        let (names, store) = (names.clone(), store.clone());
+        let (names, store) = (names.to_vec(), store.clone());
         move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
             store.update(cx, |store, cx| store.set_active(names.clone(), active, cx));
             if matches!(event, ClickEvent::Keyboard(_)) {

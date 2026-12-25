@@ -73,13 +73,16 @@ impl Traffic {
         Self { last_handshake, total, rate, past, top, peers, at }
     }
 
-    /// What was received and what was sent, each in runs without a gap.
+    /// What was received and what was sent, each in runs without a gap. They start at the left like something that
+    /// is being recorded, and move on when the minute is full.
     fn lines(&self) -> (Vec<Line>, Vec<Line>) {
+        let start = self.past.front().map_or(self.at, |(first, _)| *first);
+        let end = self.at.max(start + PAST);
         let line = |of: fn(Transfer<f64>) -> f64| {
             let place = |(at, rate): &(Instant, Option<Transfer<f64>>)| {
-                let age = self.at.duration_since(*at).as_secs_f32() / PAST.as_secs_f32();
+                let x = 1. - end.duration_since(*at).as_secs_f32() / PAST.as_secs_f32();
                 // The root, so that little traffic is still visible next to much.
-                rate.map(|rate| (1. - age, (of(rate) / self.top).min(1.).sqrt() as f32))
+                rate.map(|rate| (x, (of(rate) / self.top).min(1.).sqrt() as f32))
             };
             let points: Vec<_> = self.past.iter().map(place).collect();
             points.split(Option::is_none).map(|run| run.iter().flatten().copied().collect()).collect()

@@ -5,7 +5,7 @@ arch: amd64
 version: ${VERSION}
 version_schema: none
 section: net
-maintainer: Lorenzo Corallo <lorenzo.corallo@outlook.it>
+maintainer: Lorenzo Corallo <lorenzocorallo@users.noreply.github.com>
 description: Fast WireGuard client with a tray icon for Wayland desktops
 homepage: https://github.com/lorenzocorallo/wgrs
 license: GPL-3.0-only

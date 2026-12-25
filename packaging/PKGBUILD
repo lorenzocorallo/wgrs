@@ -1,4 +1,4 @@
-# Maintainer: Lorenzo Corallo <lorenzo.corallo@outlook.it>
+# Maintainer: Lorenzo Corallo <lorenzocorallo@users.noreply.github.com>
 #
 # To package the commits of a local checkout instead of GitHub's:
 #   WGRS_SOURCE=git+file:///path/to/wgrs#branch=my-branch makepkg

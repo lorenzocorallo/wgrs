@@ -1,0 +1,17 @@
+#!/bin/sh
+# Runs after a removal, in every distribution. Connected tunnels stay connected.
+case ${1:-} in
+  # dpkg and rpm also call it for the old version in an upgrade.
+  upgrade | failed-upgrade | abort-* | disappear | [1-9]) exit 0 ;;
+esac
+[ -d /run/systemd/system ] || exit 0
+
+systemctl stop wgrsd.service 2>/dev/null # not loaded, if nobody has used it since the start
+systemctl daemon-reload
+systemctl list-units --plain --no-legend --state=active 'user@*.service' | sed 's/^user@\([0-9]*\).*/\1/' |
+while read -r uid; do
+  user() { timeout 10 systemctl --user --machine="$uid@.host" "$@" </dev/null; }
+  user stop wgrs-tray.service
+  user daemon-reload
+done >/dev/null 2>&1
+exit 0

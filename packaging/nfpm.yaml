@@ -1,0 +1,91 @@
+# The packages for Debian, Ubuntu, Fedora and Arch Linux; see package.sh, which sets the variables.
+# The files come from install.sh.
+name: wgrs
+arch: amd64
+version: ${VERSION}
+version_schema: none
+section: net
+maintainer: Lorenzo Corallo <lorenzo.corallo@outlook.it>
+description: Fast WireGuard client with a tray icon for Wayland desktops
+homepage: https://github.com/lorenzocorallo/wgrs
+license: GPL-3.0-only
+contents:
+  - src: ${STAGE}
+    dst: /
+    type: tree
+    expand: true
+scripts:
+  postinstall: packaging/scripts/installed
+  postremove: packaging/scripts/removed
+
+# Most libraries are loaded at run time, so no tool would find them. `ip`, `sysctl` and `nft` are for
+# wg-quick, whose own packages do not name all of them.
+overrides:
+  deb:
+    depends:
+      - default-dbus-system-bus | dbus-system-bus
+      - fontconfig
+      - hicolor-icon-theme
+      - iproute2
+      - libc6 (>= ${GLIBC})
+      - libgcc-s1
+      - libvulkan1
+      - libwayland-client0
+      - libxkbcommon0
+      - mesa-vulkan-drivers | vulkan-icd
+      - polkitd
+      - procps
+      - systemd
+      - wireguard-tools
+    recommends:
+      - nftables | iptables
+      # For `DNS =` in tunnels. Ubuntu has it in systemd-resolved.
+      - openresolv | resolvconf
+      # File dialogs. Every desktop brings its own.
+      - xdg-desktop-portal-gtk | xdg-desktop-portal-backend
+  rpm:
+    depends:
+      - dbus
+      - fontconfig
+      - glibc >= ${GLIBC}
+      - hicolor-icon-theme
+      - iproute
+      - libgcc
+      - libwayland-client
+      - libxkbcommon
+      - polkit
+      - procps-ng
+      - systemd
+      - vulkan-loader
+      - wireguard-tools
+    recommends:
+      - mesa-vulkan-drivers
+      - nftables
+      - systemd-resolved
+      - xdg-desktop-portal
+  # The same as in PKGBUILD.
+  archlinux:
+    depends:
+      - dbus
+      - fontconfig
+      - glibc
+      - hicolor-icon-theme
+      - libgcc
+      - libxkbcommon
+      - polkit
+      - systemd
+      - vulkan-driver
+      - vulkan-icd-loader
+      - wayland
+      - wireguard-tools
+    suggests:
+      - 'openresolv: DNS settings of tunnels'
+      - 'systemd-resolvconf: DNS settings of tunnels, with systemd-resolved'
+      - 'xdg-desktop-portal: file dialogs, also needs the backend for your desktop'
+      - 'hyprpolkitagent: password prompts, or any other polkit agent'
+    conflicts:
+      - wgrs-git
+
+archlinux:
+  scripts:
+    postupgrade: packaging/scripts/installed

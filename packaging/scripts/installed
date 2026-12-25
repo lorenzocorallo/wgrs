@@ -1,0 +1,18 @@
+#!/bin/sh
+# Runs after an installation or upgrade, in every distribution. Tunnels are units of their own, so
+# nothing here touches them.
+[ -d /run/systemd/system ] || exit 0
+
+# dpkg has no trigger for this, and those of pacman and rpm run only after this script.
+systemctl daemon-reload
+# D-Bus starts the new one when somebody needs it. It would leave by itself, but not while a window is open.
+systemctl stop wgrsd.service
+
+# The tray belongs to the session. It exits at once for users who have not set up wgrs or do not want it.
+systemctl list-units --plain --no-legend --state=active 'user@*.service' | sed 's/^user@\([0-9]*\).*/\1/' |
+while read -r uid; do
+  user() { timeout 10 systemctl --user --machine="$uid@.host" "$@" </dev/null; }
+  user daemon-reload
+  if user --quiet is-active graphical-session.target; then user restart wgrs-tray.service; fi
+done >/dev/null 2>&1
+exit 0

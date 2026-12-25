@@ -1,8 +1,8 @@
 //! Transfer rates, derived from two readings of the kernel's counters, and the chart of the last minute.
 
 use gpui_kit::{
-    App, Bounds, Hsla, IntoElement, PathBuilder, Pixels, Point, Styled as _, Window, canvas,
-    component::ActiveTheme as _, fill, point, px, size,
+    App, Background, Bounds, Hsla, IntoElement, PathBuilder, Pixels, Point, Styled as _, Window, canvas,
+    component::ActiveTheme as _, fill, linear_color_stop, linear_gradient, point, px, size,
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -134,6 +134,8 @@ pub fn chart(traffic: Option<&Traffic>, is_connected: bool, cx: &App) -> impl In
     let (received, sent) = traffic.map(Traffic::lines).unwrap_or_default();
     let (green, line) = (live(cx), cx.theme().chart_2);
     let base = if is_connected { green.opacity(0.4) } else { cx.theme().border };
+    let (above, below) = (green.opacity(0.26), green.opacity(0.03));
+    let area = linear_gradient(180., linear_color_stop(above, 0.), linear_color_stop(below, 1.));
     let corner = cx.theme().radius_lg;
     canvas(
         |_, _, _| {},
@@ -145,7 +147,7 @@ pub fn chart(traffic: Option<&Traffic>, is_connected: bool, cx: &App) -> impl In
             );
             window.paint_quad(fill(floor, base));
             for run in &received {
-                draw(run, Some(green.opacity(0.16)), green, bounds, corner, window);
+                draw(run, Some(area), green, bounds, corner, window);
             }
             for run in &sent {
                 draw(run, None, line, bounds, corner, window);
@@ -160,7 +162,7 @@ type Line = Vec<(f32, f32)>;
 
 fn draw(
     run: &Line,
-    area: Option<Hsla>,
+    area: Option<Background>,
     color: Hsla,
     bounds: Bounds<Pixels>,
     corner: Pixels,
@@ -183,16 +185,11 @@ fn draw(
         }
     };
     if let Some(area) = area {
-        // Follows the corners of the panel.
-        let bottom = bounds.bottom();
-        let (left, right) = (first.x.max(bounds.left() + corner), last.x.min(bounds.right() - corner));
         let mut path = PathBuilder::fill();
-        path.move_to(point(left, bottom));
-        path.curve_to(point(first.x, floor), point(first.x, bottom));
+        path.move_to(point(first.x, floor));
         path.line_to(*first);
         trace(&mut path);
         path.line_to(point(last.x, floor));
-        path.curve_to(point(right, bottom), point(last.x, bottom));
         path.close();
         if let Ok(path) = path.build() {
             window.paint_path(path, area);

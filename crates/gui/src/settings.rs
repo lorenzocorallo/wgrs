@@ -1,6 +1,7 @@
 //! The settings page, and the choices that the setup shows as well.
 
 use crate::{
+    cli::VERSION,
     page::{PageEvent, column, page},
     preferences::Preferences,
     state::{Phase, Store},
@@ -147,8 +148,7 @@ impl Render for SettingsPage {
             .label("Run setup")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(PageEvent::RunSetup)))
             .into_any_element();
-        let version =
-            format!("wgrs {}, free software under the GPL-3.0-only license", env!("CARGO_PKG_VERSION"));
+        let version = format!("wgrs {VERSION}, free software under the GPL-3.0-only license");
         let content = v_flex()
             .child(setting(
                 "Theme",

@@ -17,6 +17,12 @@ Opens the window, or brings it to you if it is open already.
   --version   show the version
 ";
 
+/// Packages of a single commit name it here, see `packaging/version`.
+pub const VERSION: &str = match option_env!("WGRS_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 /// What a start of wgrs asks for.
 #[derive(Debug, Default, PartialEq)]
 pub struct Request {
@@ -43,7 +49,7 @@ pub fn parse(arguments: impl Iterator<Item = OsString>) -> Result<Command, Strin
             Some("--") if !only_files => only_files = true,
             Some("--help" | "-h") if !only_files => return Ok(Command::Print(HELP.into())),
             Some("--version" | "-V") if !only_files => {
-                return Ok(Command::Print(format!("wgrs {}\n", env!("CARGO_PKG_VERSION"))));
+                return Ok(Command::Print(format!("wgrs {VERSION}\n")));
             }
             Some("--import") if !only_files => request.import = true,
             Some(option) if !only_files && option.starts_with('-') => {

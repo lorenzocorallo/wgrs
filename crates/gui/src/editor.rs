@@ -6,7 +6,6 @@ use crate::{
     actions::*,
     backend::{Backend, Failure},
     config_text::{self, Edit},
-    format,
     page::is_low,
     state::Store,
     syntax::{self, Mark, Marks},
@@ -114,7 +113,7 @@ fn check(text: &str) -> Checked {
         is_missing: problem.severity == Severity::Error && has_no_value(problem.line),
         line: problem.line,
         span: problem.span,
-        message: format::sentence(&problem.message.replace('`', "'")).into(),
+        message: wgrs_common::sentence(&problem.message.replace('`', "'")).into(),
     });
     let (remarks, mut problems): (Vec<_>, Vec<_>) =
         problems.partition(|problem| problem.severity == Severity::Info);
@@ -306,7 +305,7 @@ impl Editor {
         let is_own = self.stored_name().is_some_and(|stored| *stored == name);
         let store = self.store.read(cx);
         self.name_error = match TunnelName::new(&name) {
-            Err(error) => Some(format::sentence(&error.to_string()).into()),
+            Err(error) => Some(wgrs_common::sentence(&error.to_string()).into()),
             Ok(_) if is_own || store.owner(&name).is_none() => None,
             Ok(_) if store.get(&name).is_none() => Some("A hidden tunnel already has this name.".into()),
             Ok(_) => Some("A tunnel with this name already exists.".into()),

@@ -15,6 +15,7 @@ use wgrs_common::{
     APP_ID,
     dbus::{self, ManagerProxy, TRAY_PATH, TRAY_SERVICE},
     links::{self, LinkWatcher},
+    sentence,
     settings::Settings,
 };
 use zbus::{
@@ -202,7 +203,7 @@ async fn notify(session: &Connection, summary: &str, body: &str) {
     const SERVICE: &str = "org.freedesktop.Notifications";
     let actions: &[&str] = &[];
     let hints = std::collections::HashMap::from([("desktop-entry", Value::from(APP_ID))]);
-    let body = tray::escape_markup(body);
+    let body = tray::escape_markup(&sentence(body));
     let message = ("wgrs", 0u32, APP_ID, summary, body, actions, hints, -1i32);
     let path = "/org/freedesktop/Notifications";
     if let Err(error) = session.call_method(Some(SERVICE), path, Some(SERVICE), "Notify", &message).await {

@@ -66,11 +66,3 @@ pub fn beginning(message: &str) -> String {
         None => message.into(),
     }
 }
-
-/// Messages of the daemon, the parser and `wg` are fragments, with names in `this` or `that' style, and
-/// those of the system end with a number that helps nobody.
-pub fn sentence(message: &str) -> String {
-    let message = message.split(" (os error ").next().unwrap_or_default().replace('`', "'");
-    let mut chars = message.chars();
-    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
-}

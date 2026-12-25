@@ -522,7 +522,7 @@ impl Details {
     fn banners(&self, only: &Shown, cx: &App) -> Vec<Div> {
         let problem = &only.tunnel.info.problem;
         let problem =
-            (!problem.is_empty()).then(|| banner(Tone::Warning, format::sentence(problem), None, cx));
+            (!problem.is_empty()).then(|| banner(Tone::Warning, wgrs_common::sentence(problem), None, cx));
         let changes = only.needs_reconnect.then(|| {
             let (store, name) = (self.store.clone(), only.tunnel.name.clone());
             let reconnect = Button::new("reconnect")

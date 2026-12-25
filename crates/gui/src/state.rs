@@ -38,7 +38,7 @@ impl Tunnel {
         let search: Vec<_> =
             [&info.name].into_iter().chain(&info.addresses).chain(endpoints).map(String::as_str).collect();
         let search = search.join("\n").to_lowercase();
-        let failure = (!info.failure.is_empty()).then(|| format::sentence(&info.failure).into());
+        let failure = (!info.failure.is_empty()).then(|| wgrs_common::sentence(&info.failure).into());
         Self { name: info.name.clone().into(), summary, search, failure, info }
     }
 }
@@ -462,7 +462,7 @@ impl Store {
                                 // From the tray, for example.
                                 Some(outcome) if outcome.error == CANCELLED => {}
                                 Some(outcome) if !outcome.error.is_empty() => {
-                                    let error = SharedString::from(format::sentence(&outcome.error));
+                                    let error = SharedString::from(wgrs_common::sentence(&outcome.error));
                                     if doing == "connect" {
                                         this.failures.insert(name.clone(), error.clone());
                                     }

@@ -4,7 +4,6 @@
 use crate::{
     backend::Failure,
     commands::Commands,
-    format,
     page::{self, LIST, NO_DIALOG, PageEvent, column, field, form, list_page},
     state::Store,
     widgets::{Tone, banner, check, heading, own_click, segmented},
@@ -69,7 +68,7 @@ impl Row {
         let parsed = wgrs_core::parse(&tunnel.config);
         let problem = parsed.first_error().map(|error| {
             // The same words as in the list, see `TunnelInfo::problem`.
-            format::sentence(&format!("line {}: {}", error.line + 1, error.message)).into()
+            wgrs_common::sentence(&format!("line {}: {}", error.line + 1, error.message)).into()
         });
         let interface = &parsed.config.interface;
         let address = interface.addresses.first().map(|address| address.to_string());
@@ -123,7 +122,7 @@ fn open(source: &Source, passphrase: Option<&str>) -> Option<Loaded> {
 }
 
 fn unreadable(file: &str, error: &Error) -> Loaded {
-    let reason = format::sentence(&error.to_string()).into();
+    let reason = wgrs_common::sentence(&error.to_string()).into();
     Loaded::Unreadable(Unreadable { file: file.to_owned().into(), reason })
 }
 
@@ -400,7 +399,7 @@ impl Importer {
             self.path_error = match &loaded {
                 Loaded::Unreadable(unreadable) => Some(unreadable.reason.clone()),
                 Loaded::Tunnels(import, rows) if rows.is_empty() => match &import.skipped[..] {
-                    [only] => Some(format::sentence(&only.reason.to_string()).into()),
+                    [only] => Some(wgrs_common::sentence(&only.reason.to_string()).into()),
                     _ => None,
                 },
                 _ => None,
@@ -421,7 +420,7 @@ impl Importer {
                 self.found.tunnels.extend(import.tunnels);
                 self.rows.extend(rows);
                 self.unreadable.extend(import.skipped.into_iter().map(|skipped| Unreadable {
-                    reason: format::sentence(&skipped.reason.to_string()).into(),
+                    reason: wgrs_common::sentence(&skipped.reason.to_string()).into(),
                     file: skipped.file.into(),
                 }));
             }
@@ -565,7 +564,7 @@ impl Importer {
                             // An answer that is too short does not count as success.
                             let error = errors.next().unwrap_or_else(|| "No answer from the service".into());
                             this.rows[row].failure =
-                                (!error.is_empty()).then(|| format::sentence(&error).into());
+                                (!error.is_empty()).then(|| wgrs_common::sentence(&error).into());
                         }
                         this.store.update(cx, |store, cx| {
                             match tunnels {

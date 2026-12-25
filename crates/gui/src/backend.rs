@@ -1,6 +1,5 @@
 //! Calls to `wgrsd`. They run on the background executor and come back as tasks.
 
-use crate::format;
 use futures::{
     StreamExt as _,
     future::{Either, select},
@@ -66,11 +65,11 @@ impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         match error {
             Error::ZBus(error) => error.into(),
-            Error::NotAuthorized(reason) => Self::NotAuthorized(format::sentence(&reason)),
+            Error::NotAuthorized(reason) => Self::NotAuthorized(wgrs_common::sentence(&reason)),
             Error::Exists(_) => Self::Exists,
             Error::Conflict(_) => Self::Conflict,
             Error::InvalidName(m) | Error::InvalidConfig(m) | Error::NotFound(m) | Error::Failed(m) => {
-                Self::Other(format::sentence(&m))
+                Self::Other(wgrs_common::sentence(&m))
             }
         }
     }
@@ -84,7 +83,7 @@ impl From<zbus::Error> for Failure {
             | fdo::Error::AuthFailed(_)
             | fdo::Error::InteractiveAuthorizationRequired(_) => Self::NotAuthorized("Access denied".into()),
             // The service refused the call without looking at it.
-            fdo::Error::LimitsExceeded(message) => Self::Other(format::sentence(&message)),
+            fdo::Error::LimitsExceeded(message) => Self::Other(wgrs_common::sentence(&message)),
             other => Self::Unreachable(other.to_string()),
         }
     }

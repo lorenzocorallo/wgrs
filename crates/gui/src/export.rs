@@ -290,7 +290,7 @@ impl Exporter {
                         return;
                     };
                     let place = if typed { Place::Path } else { Place::Everything };
-                    writing.await.map_err(|error| (place, format::sentence(&error)))
+                    writing.await.map_err(|error| (place, wgrs_common::sentence(&error)))
                 }
                 Err(Failure::NotAuthorized(reason)) => {
                     Err((Place::Everything, format!("{reason}. Nothing was exported.")))

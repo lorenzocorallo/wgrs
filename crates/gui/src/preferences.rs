@@ -1,6 +1,6 @@
 //! The user's settings while the window is open.
 
-use crate::{format, state::Notice, tray};
+use crate::{state::Notice, tray};
 use gpui_kit::{AppContext as _, Context, EventEmitter};
 use std::{io, sync::Arc};
 use wgrs_common::settings::Settings;
@@ -77,7 +77,7 @@ impl Preferences {
                     }
                     Err(error) => cx.emit(Notice {
                         title: "Could not save the settings".into(),
-                        text: format::sentence(&error.to_string()).into(),
+                        text: wgrs_common::sentence(&error.to_string()).into(),
                         about: Vec::new(),
                         quiet: false,
                     }),

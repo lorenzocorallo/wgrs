@@ -49,6 +49,7 @@ files=(
   644 assets/icon.svg                   "$icons/scalable/apps/$id.wgrs.svg"
   644 assets/icon-symbolic.svg          "$icons/symbolic/apps/$id.wgrs-symbolic.svg"
   644 LICENSE                           /usr/share/licenses/wgrs/LICENSE
+  644 assets/fonts/OFL.txt              /usr/share/licenses/wgrs/OFL.txt
 )
 # Starts the tray with every graphical session. It exits at once for users who do not want it.
 wants=$units/user/graphical-session.target.wants

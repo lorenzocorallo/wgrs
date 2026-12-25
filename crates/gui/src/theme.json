@@ -74,6 +74,8 @@
         "switch.background": "#ffffff2b",
         "switch.thumb.background": "#ffffff",
         "progress.bar.background": "#f67320",
+        "title_bar.background": "#0d0e11",
+        "title_bar.border": "#ffffff14",
         "overlay": "#0000008c",
         "window.border": "#ffffff14",
         "base.red": "#f86a6b",
@@ -89,15 +91,13 @@
         "editor.active_line_number": "#969aa1",
         "syntax": {
           "title": {
-            "color": "#eff0f2",
-            "font_weight": 500
+            "color": "#eff0f2"
           },
           "property": {
             "color": "#bbbec3"
           },
           "keyword": {
-            "color": "#ebb34b",
-            "font_weight": 500
+            "color": "#ebb34b"
           },
           "string": {
             "color": "#eff0f2"
@@ -184,6 +184,8 @@
         "switch.background": "#0a0c122e",
         "switch.thumb.background": "#ffffff",
         "progress.bar.background": "#ce4900",
+        "title_bar.background": "#f3f4f6",
+        "title_bar.border": "#0a0c1217",
         "overlay": "#00000047",
         "window.border": "#0a0c1217",
         "base.red": "#c02528",
@@ -199,15 +201,13 @@
         "editor.active_line_number": "#5e626a",
         "syntax": {
           "title": {
-            "color": "#1b1d22",
-            "font_weight": 500
+            "color": "#1b1d22"
           },
           "property": {
             "color": "#44484e"
           },
           "keyword": {
-            "color": "#8a5601",
-            "font_weight": 500
+            "color": "#8a5601"
           },
           "string": {
             "color": "#1b1d22"

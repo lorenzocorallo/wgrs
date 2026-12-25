@@ -119,8 +119,8 @@ while True:
             time.sleep(0.02)
         os.write(terminal, password.encode() + b"\n")
 print(seen.decode().replace("\r", ""))
-' "$work" "$password" sh -c 'pkttyagent & sleep 0.3; exec busctl --timeout=150 -- call "$@"' \
-    sh $service $object $service "$@" 2>&1 || true
+' "$work" "$password" bash -c 'read -r < <(pkttyagent --notify-fd 3 3>&1 >/dev/tty) # until it is registered
+    exec busctl --timeout=150 -- call "$@"' bash $service $object $service "$@" 2>&1 || true
 }
 
 # open_prompt ARGS...: runs `prompted` in the background, with its output in $work/prompted, and

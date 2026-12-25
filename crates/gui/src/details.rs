@@ -203,7 +203,10 @@ impl Details {
             self.open_peers.clear();
             self.cursor = 0;
             self.list.reset(0);
+            // It can be right already, if one of several was just removed. The list needs its rows anyway.
+            self.shown.clear();
             self.update(cx);
+            cx.notify();
         }
     }
 

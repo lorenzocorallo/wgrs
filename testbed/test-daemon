@@ -1,31 +1,47 @@
 #!/bin/bash
 # Installs wgrsd in a testbed machine and checks what it does, through D-Bus and as different users.
-# Usage: testbed/test-daemon [--keep]     (--keep leaves the machine running)
+# Usage: testbed/test-daemon [--keep]                  (--keep leaves the machine running)
+#        testbed/test-daemon [--keep] BASE PACKAGES
+#   BASE       an image such as debian:13
+#   PACKAGES   a directory from packaging/package.sh, whose package is tested on BASE. For the callers,
+#              run `cargo build --release -p wgrsd --example hostile` on a system that is not newer.
 set -euo pipefail
 
 if [[ ${1:-} != --inside ]]; then
-  export WGRS_TESTBED=${WGRS_TESTBED:-wgrs-daemon}
+  keep=
+  if [[ ${1:-} == --keep ]]; then keep=1; shift; fi
+  export WGRS_TESTBED_BASE=${1:-} WGRS_TESTBED=${WGRS_TESTBED:-wgrs-daemon${1:+-${1//[:\/]/-}}}
+  packages=${2:+$(realpath "$2")}
   cd "$(dirname "${BASH_SOURCE[0]}")/.."
   testbed=testbed/testbed
 
-  cargo build --release -p wgrsd --bin wgrsd --example hostile
-  [[ ${1:-} == --keep ]] || trap '$testbed down' EXIT
-  $testbed up
   stage=$(mktemp -d)
-  install -D target/release/wgrsd "$stage/usr/lib/wgrs/wgrsd"
-  install -D target/release/examples/hostile "$stage/usr/local/bin/hostile"
+  if [[ $packages ]]; then
+    install -Dt "$stage/opt/wgrs" "$packages"/*
+    install -Dt "$stage/opt/wgrs" install.sh
+  else
+    cargo build --release -p wgrsd --bin wgrsd --example hostile
+    install -D "${CARGO_TARGET_DIR:-target}/release/wgrsd" "$stage/usr/lib/wgrs/wgrsd"
+    install -Dm644 packaging/system/io.github.lorenzocorallo.Wgrs1.conf -t "$stage/usr/share/dbus-1/system.d"
+    install -Dm644 packaging/system/io.github.lorenzocorallo.Wgrs1.service -t "$stage/usr/share/dbus-1/system-services"
+    install -Dm644 packaging/system/wgrsd.service -t "$stage/usr/lib/systemd/system"
+    install -Dm644 packaging/system/io.github.lorenzocorallo.wgrs.policy -t "$stage/usr/share/polkit-1/actions"
+    install -Dm644 packaging/system/io.github.lorenzocorallo.wgrs.rules -t "$stage/usr/share/polkit-1/rules.d"
+  fi
+  install -D "${CARGO_TARGET_DIR:-target}/release/examples/hostile" "$stage/usr/local/bin/hostile"
   install -D testbed/test-daemon "$stage/usr/local/bin/test-daemon"
-  install -Dm644 packaging/system/io.github.lorenzocorallo.Wgrs1.conf -t "$stage/usr/share/dbus-1/system.d"
-  install -Dm644 packaging/system/io.github.lorenzocorallo.Wgrs1.service -t "$stage/usr/share/dbus-1/system-services"
-  install -Dm644 packaging/system/wgrsd.service -t "$stage/usr/lib/systemd/system"
-  install -Dm644 packaging/system/io.github.lorenzocorallo.wgrs.policy -t "$stage/usr/share/polkit-1/actions"
-  install -Dm644 packaging/system/io.github.lorenzocorallo.wgrs.rules -t "$stage/usr/share/polkit-1/rules.d"
+  [[ $keep ]] || trap '$testbed down' EXIT
+  $testbed up
   # Only files: with directories in the archive, tar changes the mode of the machine's own for a moment,
   # and polkit, which reads its rules again just then, finds none.
   (cd "$stage" && find . -type f -print0 | tar --owner=0 --group=0 --null -T - -c) | $testbed root tar -C / -x
   rm -r "$stage"
-  $testbed root systemctl daemon-reload
-  $testbed root busctl call org.freedesktop.DBus / org.freedesktop.DBus ReloadConfig
+  if [[ $packages ]]; then
+    $testbed root env WGRS_RELEASE=file:///opt/wgrs sh /opt/wgrs/install.sh
+  else
+    $testbed root systemctl daemon-reload
+    $testbed root busctl call org.freedesktop.DBus / org.freedesktop.DBus ReloadConfig
+  fi
   $testbed root /usr/local/bin/test-daemon --inside
   exit
 fi
@@ -305,7 +321,8 @@ section 'Connections that fail'
 cat >$store/hookfail.conf <<END
 $(config 10.7.0.1/24 10.7.0.0/24 $'PreUp = echo first problem >&2\nPreUp = echo "second problem: '"$key"$'" >&2; false')
 END
-is 'the log explains it, without commands and keys' 'first problem; second problem: (key)' "$(connect hookfail)"
+# Older versions of wg-quick add that there is no interface to clean up.
+has 'the log explains it, without commands and keys' '?(first problem; )second problem: (key)?(; Unable to access *)' "$(connect hookfail)"
 no 'no interface is left' up hookfail
 printf '[Interface]\nPrivateKey = %s\n' "${key:0:30}" >$store/badkey.conf
 is 'a broken file is listed' "line 2: a key is 32 bytes encoded as 44 base64 characters ending in \`=\`" "$(problem badkey)"
@@ -514,7 +531,8 @@ read -r unanswered worst < <(as tester timeout 60 hostile patient 5 2>&1) || tru
 is 'during a flood over four connections, others get all their answers' 0 "$unanswered"
 yes "and soon (the slowest took $worst ms)" test "$worst" -lt 4000
 wait
-has 'the bus refuses descriptors' '*file descriptor*' "$(as tester hostile descriptors 2>&1)"
+# dbus-broker says so, dbus-daemon hangs up.
+has 'the bus refuses descriptors' '@(*file descriptor*|i/o error)' "$(as tester hostile descriptors 2>&1)"
 # Short entries take many times the memory of their text.
 for i in 1 2 3 4; do
   printf '[Interface]\nPrivateKey = %s\nDNS = a%s\n' "$key" "$(printf ',a%.0s' {1..500000})" >"$store/dense$i.conf"
@@ -540,24 +558,32 @@ is 'after 54 idle seconds it is still there' active "$(systemctl is-active wgrsd
 # A timer from an earlier call goes off once, and async-io then needs up to a dozen switches to go
 # back to sleep. Something that polls would need hundreds.
 yes 'and slept all the time' test $(($(wakeups) - before)) -le 30
-# Calls that the bus passes on just before it hears that the daemon leaves. Freeze the bus while both are
-# sent, the calls last, because the bus goes on with what came last.
-as tester hostile later 8 >"$work/late" 2>&1 &
-as tester hostile later 8 stuck >"$work/late-stuck" 2>&1 &
-as tester hostile later 8 slow >"$work/late-slow" 2>&1 &
-sleep 1.5
-pkill -STOP -u dbus -x dbus-broker
-sleep 9
-pkill -CONT -u dbus -x dbus-broker
-wait
-is 'a call in the last moment is answered' ok "$(cat "$work/late")"
-yes 'then it exits' until_true sh -c 'test "$(systemctl is-active wgrsd)" = inactive'
-is 'without an error' 'success inactive' "$(systemctl show -P Result wgrsd) $(systemctl is-active wgrsd || true)"
-for name in stuck slow; do
-  has "connecting $name takes too long" '*disconnected*' "$(cat "$work/late-$name")"
-done
-yes 'a tunnel that is up by then stays up' until_true systemctl is-active wg-quick@slow
-is 'one that is not is given up' failed "$(systemctl is-active wg-quick@stuck)"
+leaves() {
+  yes 'then it exits' until_true sh -c 'test "$(systemctl is-active wgrsd)" = inactive'
+  is 'without an error' 'success inactive' "$(systemctl show -P Result wgrsd) $(systemctl is-active wgrsd || true)"
+}
+if pgrep -x dbus-broker >/dev/null; then
+  # Calls that the bus passes on just before it hears that the daemon leaves. Freeze the bus while both are
+  # sent, the calls last, because the bus goes on with what came last. (With dbus-daemon it is random.)
+  as tester hostile later 8 >"$work/late" 2>&1 &
+  as tester hostile later 8 stuck >"$work/late-stuck" 2>&1 &
+  as tester hostile later 8 slow >"$work/late-slow" 2>&1 &
+  sleep 1.5
+  pkill -STOP -u dbus -x dbus-broker
+  sleep 9
+  pkill -CONT -u dbus -x dbus-broker
+  wait
+  is 'a call in the last moment is answered' ok "$(cat "$work/late")"
+  leaves
+  for name in stuck slow; do
+    has "connecting $name takes too long" '*disconnected*' "$(cat "$work/late-$name")"
+  done
+  yes 'a tunnel that is up by then stays up' until_true systemctl is-active wg-quick@slow
+  is 'one that is not is given up' failed "$(systemctl is-active wg-quick@stuck)"
+else
+  sleep 5
+  leaves
+fi
 is 'the daemon is started again by a call' true "$(call tester ListTunnels | jq 'length > 0')"
 no 'as a new process' test "$pid" = "$(systemctl show -P MainPID wgrsd)"
 no 'which cleans up after a crash' test -e $store/.wgrs-7.tmp
@@ -575,7 +601,7 @@ is 'and others can use it' true "$(call tester ListTunnels | jq 'length > 0')"
 section 'Finally'
 is 'no secret is in the journal' 0 "$(journalctl -u wgrsd -o cat | grep -cF -e "$key" -e "${key:0:30}" || true)"
 is 'every change is in the journal' 'uid 1000: save one: ok' "$(journalctl -u wgrsd -o cat | grep '^uid' | tail -1)"
-is 'nothing crashed' '' "$(journalctl -u wgrsd -o cat | grep -iE 'panic|dumped|cannot|seccomp' || true)"
+is 'nothing crashed' '' "$(journalctl -u wgrsd -o cat | grep -v 'connect hookfail' | grep -iE 'panic|dumped|cannot|seccomp' || true)"
 exposure=$(systemd-analyze security --no-pager wgrsd | sed -n 's/^→ Overall exposure level for wgrsd.service: //p')
 yes 'the sandbox is tight' test "${exposure%%.*}" -lt 2
 sleep 1

@@ -563,7 +563,7 @@ impl Render for Details {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn = true;
         self.count(window, cx);
-        let pane = v_flex().size_full().bg(cx.theme().background).key_context("Details");
+        let pane = v_flex().size_full().key_context("Details");
         match &self.shown[..] {
             [] => pane,
             [only] => pane.child(self.header(only, window, cx)).child(

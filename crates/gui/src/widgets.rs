@@ -1,6 +1,6 @@
 //! Small pieces that several views share.
 
-use crate::state::Phase;
+use crate::{frame, state::Phase};
 use gpui_kit::{
     AnyElement, App, Div, ElementId, Entity, FontFeatures, Hsla, IntoElement, ParentElement as _, Pixels,
     SharedString, Styled as _, Window,
@@ -21,11 +21,11 @@ pub const LIST_WIDTH: Pixels = px(288.);
 
 /// Whether there is only room for one of list and content.
 pub fn is_narrow(window: &Window) -> bool {
-    window.viewport_size().width < px(640.)
+    frame::content_size(window).width < px(640.)
 }
 
 pub fn content_width(window: &Window) -> Pixels {
-    let width = window.viewport_size().width;
+    let width = frame::content_size(window).width;
     if is_narrow(window) { width } else { width - LIST_WIDTH }
 }
 

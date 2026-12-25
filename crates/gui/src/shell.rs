@@ -7,7 +7,7 @@ use crate::{
     details::{Details, DetailsEvent},
     editor::{Editor, EditorEvent, Stored},
     export::Exporter,
-    format,
+    format, frame,
     import::{Importer, count},
     list::{ListEvent, TunnelList},
     page::PageEvent,
@@ -1015,12 +1015,13 @@ fn has_dialog(window: &mut Window, cx: &mut App) -> bool {
 }
 
 /// Covers the window while files are dragged over it.
-fn drop_hint(cx: &App) -> Div {
+fn drop_hint(window: &Window, cx: &App) -> Div {
     let theme = cx.theme();
     h_flex()
         .absolute()
         .inset_0()
         .justify_center()
+        .map(|hint| frame::round_bottom(hint, true, window, cx))
         .border_2()
         .border_color(theme.primary)
         .bg(theme.background.opacity(0.85))
@@ -1045,7 +1046,6 @@ impl Render for Shell {
 
         let shell = h_flex()
             .size_full()
-            .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .key_context("Shell")
             .track_focus(&self.focus)
@@ -1072,7 +1072,7 @@ impl Render for Shell {
         // What is below a page must not react to the keyboard.
         if let Some((page, _)) = self.pages.last() {
             self.keep_reachable(cx);
-            return shell.child(page.view().cached(full)).child(drop_hint(cx));
+            return shell.child(page.view().cached(full)).child(drop_hint(window, cx));
         }
         shell
             .on_action(cx.listener(|this, _: &NewTunnel, window, cx| this.new_tunnel(window, cx)))
@@ -1118,6 +1118,6 @@ impl Render for Shell {
                         .child(div().flex_1().min_w_0().h_full().child(content))
                 }
             })
-            .child(drop_hint(cx))
+            .child(drop_hint(window, cx))
     }
 }

@@ -9,7 +9,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, IconName, Sizable as _, StyledExt as _, TitleBar,
         button::{Button, ButtonVariants as _},
-        h_flex, v_flex, window_paddings,
+        h_flex, v_flex, window_corner_radii, window_paddings,
     },
     div,
     prelude::FluentBuilder as _,
@@ -37,6 +37,19 @@ pub fn extent(window: &Window) -> Size<Pixels> {
         shadow.left + shadow.right + line(tiling.left) + line(tiling.right),
         shadow.top + shadow.bottom + line(tiling.top) + line(tiling.bottom) + bar,
     )
+}
+
+/// The size that the frame leaves for what is in it.
+pub fn content_size(window: &Window) -> Size<Pixels> {
+    window.viewport_size() - extent(window)
+}
+
+/// For what paints into the lower corners of the window, because the toolkit only clips to rectangles. The
+/// plain background needs no painting at all, the toolkit does that. `to_the_right` is whether the view
+/// reaches the right edge.
+pub fn round_bottom<E: Styled>(view: E, to_the_right: bool, window: &Window, cx: &App) -> E {
+    let radii = window_corner_radii(window, cx);
+    view.rounded_bl(radii.bottom_left).rounded_br(if to_the_right { radii.bottom_right } else { px(0.) })
 }
 
 /// Where a press inside the frame resizes the window. The toolkit shows the pointer for it, but hears only of

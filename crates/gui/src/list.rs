@@ -2,6 +2,7 @@
 
 use crate::{
     actions::*,
+    frame,
     selection::Selection,
     state::{Phase, Status, Store, Tunnel},
     widgets::{is_narrow, phase_color, revive, status_dot},
@@ -456,6 +457,7 @@ impl Render for TunnelList {
         v_flex()
             .size_full()
             .bg(cx.theme().sidebar)
+            .map(|list| frame::round_bottom(list, is_narrow(window), window, cx))
             .child(
                 h_flex()
                     .flex_none()

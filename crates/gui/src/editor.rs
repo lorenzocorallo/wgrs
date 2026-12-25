@@ -805,41 +805,36 @@ fn save(
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .size_full()
-            .bg(cx.theme().background)
-            .key_context("Editing")
-            .child(self.header(window, cx))
-            .child(
-                v_flex()
-                    .id("content")
-                    .flex_1()
-                    .min_h_0()
-                    // In a small window not everything fits.
-                    .overflow_y_scroll()
-                    .gap_3()
-                    .p_4()
-                    .children(self.message(cx))
-                    .child(self.fields(cx))
-                    .child(self.helpers(cx))
-                    .child(
-                        div().flex_1().min_h(px(120.)).font_features(literal()).child(
-                            CodeEditor::new(&self.text)
-                                .h_full()
-                                .readonly(self.working.is_some())
-                                .aria_label("Config"),
-                        ),
-                    )
-                    .children(self.problems(cx))
-                    .when(self.checked.has_hooks, |pane| {
-                        pane.child(banner(
-                            Tone::Warning,
-                            "PreUp, PostUp, PreDown and PostDown commands run as root. \
+        v_flex().size_full().key_context("Editing").child(self.header(window, cx)).child(
+            v_flex()
+                .id("content")
+                .flex_1()
+                .min_h_0()
+                // In a small window not everything fits.
+                .overflow_y_scroll()
+                .gap_3()
+                .p_4()
+                .children(self.message(cx))
+                .child(self.fields(cx))
+                .child(self.helpers(cx))
+                .child(
+                    div().flex_1().min_h(px(120.)).font_features(literal()).child(
+                        CodeEditor::new(&self.text)
+                            .h_full()
+                            .readonly(self.working.is_some())
+                            .aria_label("Config"),
+                    ),
+                )
+                .children(self.problems(cx))
+                .when(self.checked.has_hooks, |pane| {
+                    pane.child(banner(
+                        Tone::Warning,
+                        "PreUp, PostUp, PreDown and PostDown commands run as root. \
                              Saving new or changed ones asks for an administrator password.",
-                            None,
-                            cx,
-                        ))
-                    }),
-            )
+                        None,
+                        cx,
+                    ))
+                }),
+        )
     }
 }

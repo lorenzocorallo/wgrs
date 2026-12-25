@@ -60,7 +60,6 @@ pub fn page(title: impl Into<SharedString>, closable: bool, content: impl IntoEl
         .child(div().flex_1().min_w_0().truncate().font_semibold().child(title.into()));
     v_flex()
         .size_full()
-        .bg(cx.theme().background)
         .child(
             div()
                 .flex_none()

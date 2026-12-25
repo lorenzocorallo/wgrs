@@ -1,5 +1,6 @@
 //! Colours, fonts, icons and the few toolkit defaults that differ from ours.
 
+use crate::frame;
 use gpui_kit::{
     Anchor, App, AssetSource, SharedString, Window, WindowAppearance,
     assets::{Assets, icon_assets},
@@ -85,7 +86,7 @@ fn mode(choice: settings::Theme, system: WindowAppearance) -> ThemeMode {
 /// Those that have to wait appear when a newer one is closed.
 pub fn fit(window: &Window, cx: &mut App) {
     let settings = &Theme::global(cx).notification;
-    let size = window.viewport_size();
+    let size = frame::content_size(window);
     let width = px(340.).min(size.width - settings.margins.left - settings.margins.right);
     let count = ((size.height / px(200.)) as usize).clamp(1, 3);
     if (settings.width, settings.max_items) != (width, count) {

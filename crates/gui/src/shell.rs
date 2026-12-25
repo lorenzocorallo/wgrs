@@ -336,10 +336,13 @@ impl Shell {
             });
         let notification = if notice.stays() {
             // The toolkit's own button appears only below the mouse.
-            notification.closable(false).action(|_, _, cx| {
+            // The button brings its own distance from the edge.
+            notification.closable(false).pr_0().action(|_, _, cx| {
                 Button::new("close")
                     .ghost()
                     .icon(IconName::Close)
+                    .self_start()
+                    .mt(px(-2.))
                     .tooltip_with_action("Close", &CloseMessage, Some("Shell"))
                     .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx)))
             })

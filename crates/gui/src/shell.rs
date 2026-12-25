@@ -8,7 +8,7 @@ use crate::{
     editor::{Editor, EditorEvent, Stored},
     export::Exporter,
     format,
-    import::Importer,
+    import::{Importer, count},
     list::{ListEvent, TunnelList},
     page::PageEvent,
     preferences::Preferences,
@@ -774,7 +774,7 @@ impl Shell {
                 self.pages.clear();
                 self.open_setup(window, cx);
             }
-            PageEvent::Imported { names, done } => {
+            PageEvent::Imported { names, refused, done } => {
                 // Whoever imports a tunnel wants to see it.
                 self.unhide(names, cx);
                 if !done {
@@ -795,8 +795,18 @@ impl Shell {
                     1 => "Imported".to_owned(),
                     count => format!("Imported {count} tunnels"),
                 };
-                let notice =
+                let mut notice =
                     Notice { title: title.into(), text: text.into(), about: Vec::new(), quiet: true };
+                if !refused.is_empty() {
+                    let text =
+                        format!("Imported {}. Not imported: {}.", count(names), format::names(refused));
+                    notice = Notice {
+                        title: "Not everything was imported".into(),
+                        text: text.into(),
+                        quiet: false,
+                        ..notice
+                    };
+                }
                 self.notify(notice, window, cx);
             }
         }

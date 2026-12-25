@@ -549,6 +549,11 @@ impl Importer {
         (rows, unreadable): (usize, usize),
         cx: &mut Context<Self>,
     ) {
+        let with_problem = self.rows.iter().zip(&self.names).filter(|(row, _)| row.problem.is_some());
+        let refused = with_problem
+            .map(|(_, name)| name.to_string().into())
+            .chain(self.unreadable.iter().map(|unreadable| unreadable.file.clone()))
+            .collect();
         let failed = |row: usize| self.rows[row].failure.is_some();
         let keep: Vec<_> = (0..self.rows.len()).map(|row| !chosen.contains(&row) || failed(row)).collect();
         let is_open =
@@ -563,7 +568,7 @@ impl Importer {
         self.rows.retain(|_| *kept.next().expect("one per row"));
         let mut kept = keep.iter();
         self.found.tunnels.retain(|_| *kept.next().expect("one per row"));
-        cx.emit(PageEvent::Imported { names: self.stored.clone(), done });
+        cx.emit(PageEvent::Imported { names: self.stored.clone(), refused, done });
     }
 
     /// What the last attempt stored, if the page stayed open after it.

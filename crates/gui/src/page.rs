@@ -35,6 +35,8 @@ pub enum PageEvent {
     /// These tunnels were stored. If that was all, the page is `done`.
     Imported {
         names: Vec<SharedString>,
+        /// What the user saw but could not import.
+        refused: Vec<SharedString>,
         done: bool,
     },
     RunSetup,

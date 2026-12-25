@@ -46,6 +46,8 @@ pub struct Exporter {
     names: Vec<SharedString>,
     /// The files that the service cannot read. A backup of everything does without them.
     left_out: Vec<SharedString>,
+    /// Those of `names` that an import will refuse.
+    with_problem: Vec<SharedString>,
     title: SharedString,
     stage: Stage,
     passphrase: Entity<InputState>,
@@ -82,6 +84,7 @@ impl Exporter {
             }
             None => all(store.read(cx)),
         };
+        let with_problem = with_problem(&names, store.read(cx));
         let field = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).masked(true))
         };
@@ -107,6 +110,7 @@ impl Exporter {
             everything,
             names,
             left_out,
+            with_problem,
             title: title.into(),
             stage: Stage::Asking,
             passphrase,
@@ -252,6 +256,7 @@ impl Exporter {
                         if let Some(tunnels) = tunnels {
                             this.store.update(cx, |store, cx| store.replace(tunnels, cx));
                             let (names, left_out, title) = all(this.store.read(cx));
+                            this.with_problem = with_problem(&names, this.store.read(cx));
                             (this.names, this.left_out, this.title) = (names, left_out, title.into());
                         }
                         this.stage = Stage::Writing;
@@ -390,12 +395,27 @@ impl Exporter {
             let text = match &self.left_out[..] {
                 [only] => format!("{only} cannot be read and is not part of the backup."),
                 several => {
-                    format!("These cannot be read and are not part of the backup: {}.", several.join(", "))
+                    let names = format::names(several);
+                    format!("These cannot be read and are not part of the backup: {names}.")
                 }
             };
             banner(Tone::Warning, text, None, cx)
         });
-        column().py_6().child(content.children(left_out).children(error).children(no_path))
+        let with_problem = (!self.with_problem.is_empty()).then(|| {
+            let names = format::names(&self.with_problem);
+            let text = match self.with_problem.len() {
+                1 => format!(
+                    "The config of {names} has a problem. It can only be imported after you correct it."
+                ),
+                _ => format!(
+                    "These configs have problems. They can only be imported after you correct them: {names}."
+                ),
+            };
+            banner(Tone::Warning, text, None, cx)
+        });
+        column()
+            .py_6()
+            .child(content.children(left_out).children(with_problem).children(error).children(no_path))
     }
 
     fn by_hand(&self, cx: &mut Context<Self>) -> Button {
@@ -436,6 +456,12 @@ impl Exporter {
 
 fn is_readable(tunnel: &TunnelInfo) -> bool {
     !tunnel.etag.is_empty()
+}
+
+fn with_problem(names: &[SharedString], store: &Store) -> Vec<SharedString> {
+    let has_problem =
+        |name: &&SharedString| store.owner(name).is_some_and(|tunnel| !tunnel.info.problem.is_empty());
+    names.iter().filter(has_problem).cloned().collect()
 }
 
 /// What a backup of everything contains, what it has to leave out, and its title.

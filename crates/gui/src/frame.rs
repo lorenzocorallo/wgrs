@@ -3,15 +3,15 @@
 
 use crate::shell::Shell;
 use gpui_kit::{
-    App, Context, Decorations, DispatchPhase, Div, Entity, IntoElement, MouseButton, MouseDownEvent,
+    App, Bounds, Context, Decorations, DispatchPhase, Div, Entity, IntoElement, MouseButton, MouseDownEvent,
     ParentElement as _, Pixels, Point, Render, ResizeEdge, Size, Styled, Window, WindowButton,
     WindowButtonLayout, canvas,
     component::{
-        ActiveTheme as _, IconName, Sizable as _, StyledExt as _, TitleBar,
+        ActiveTheme as _, IconName, Sizable as _, StyledExt as _, TitleBar, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex, v_flex, window_corner_radii, window_paddings,
     },
-    div,
+    div, point,
     prelude::FluentBuilder as _,
     px, size,
 };
@@ -52,15 +52,25 @@ pub fn round_bottom<E: Styled>(view: E, to_the_right: bool, window: &Window, cx:
     view.rounded_bl(radii.bottom_left).rounded_br(if to_the_right { radii.bottom_right } else { px(0.) })
 }
 
-/// Where a press inside the frame resizes the window. The toolkit shows the pointer for it, but hears only of
-/// presses that nothing else wants, and at the edges are scrollbars.
+/// The window without its shadow.
+fn outline(window: &Window) -> Bounds<Pixels> {
+    let shadow = window_paddings(window);
+    let end = Point::default() + window.viewport_size().into();
+    Bounds::from_corners(point(shadow.left, shadow.top), end - point(shadow.right, shadow.bottom))
+}
+
+/// Where a press resizes the window. The toolkit shows the pointer for it, but hears only of presses that
+/// nothing else wants, and at the edges are scrollbars.
 fn edge_at(position: Point<Pixels>, window: &Window) -> Option<ResizeEdge> {
     let Decorations::Client { tiling } = window.window_decorations() else { return None };
-    let (shadow, size) = (window_paddings(window), window.viewport_size());
-    let left = !tiling.left && position.x < shadow.left + GRIP;
-    let right = !tiling.right && position.x > size.width - shadow.right - GRIP;
-    let top = !tiling.top && position.y < shadow.top + GRIP;
-    let bottom = !tiling.bottom && position.y > size.height - shadow.bottom - GRIP;
+    let outline = outline(window);
+    if !outline.dilate(GRIP).contains(&position) {
+        return None;
+    }
+    let left = !tiling.left && position.x < outline.left() + GRIP;
+    let right = !tiling.right && position.x > outline.right() - GRIP;
+    let top = !tiling.top && position.y < outline.top() + GRIP;
+    let bottom = !tiling.bottom && position.y > outline.bottom() - GRIP;
     match (left, right, top, bottom) {
         (true, _, true, _) => Some(ResizeEdge::TopLeft),
         (_, true, true, _) => Some(ResizeEdge::TopRight),
@@ -74,16 +84,28 @@ fn edge_at(position: Point<Pixels>, window: &Window) -> Option<ResizeEdge> {
     }
 }
 
-/// Not a listener of an element, because those do not hear of what happens over a scrollbar.
-fn resize_at_edges() -> impl IntoElement {
+/// Dialogs cover the title bar, too, but the window should still move.
+fn is_on_covered_title_bar(position: Point<Pixels>, window: &mut Window, cx: &mut App) -> bool {
+    let outline = outline(window);
+    has_title_bar(window)
+        && outline.contains(&position)
+        && position.y < outline.top() + TITLE_BAR
+        && window.has_active_dialog(cx)
+}
+
+/// Not a listener of an element, because those do not hear of what happens over a scrollbar or a dialog.
+fn grab() -> impl IntoElement {
     let paint = |_, _, window: &mut Window, _: &mut App| {
         window.on_mouse_event(|event: &MouseDownEvent, phase, window, cx| {
-            if phase == DispatchPhase::Capture
-                && event.button == MouseButton::Left
-                && let Some(edge) = edge_at(event.position, window)
-            {
+            if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                return;
+            }
+            if let Some(edge) = edge_at(event.position, window) {
                 cx.stop_propagation();
                 window.start_window_resize(edge);
+            } else if is_on_covered_title_bar(event.position, window, cx) {
+                cx.stop_propagation();
+                window.start_window_move();
             }
         });
     };
@@ -106,8 +128,8 @@ impl Frame {
         &self.shell
     }
 
-    /// GNOME leaves it to the window which size it has after it filled a half of the screen. The toolkit would
-    /// keep the half, also after it was maximised later.
+    /// After the window filled a half of the screen, GNOME sends no size or an old one. The toolkit would keep
+    /// that, also after it was maximised later.
     fn restore_size(&mut self, window: &mut Window) {
         let Decorations::Client { tiling } = window.window_decorations() else { return };
         let was_tiled = mem::replace(&mut self.was_tiled, tiling.is_tiled());
@@ -192,7 +214,7 @@ impl Render for Frame {
         self.restore_size(window);
         v_flex()
             .size_full()
-            .child(resize_at_edges())
+            .child(grab())
             .when(has_title_bar(window), |frame| frame.child(self.title_bar(window, cx)))
             .child(div().flex_1().min_h_0().w_full().child(self.shell.clone()))
     }

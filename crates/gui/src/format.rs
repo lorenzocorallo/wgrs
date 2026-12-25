@@ -13,12 +13,18 @@ pub fn bytes(count: u64) -> String {
     for next in UNITS {
         value /= 1024.;
         unit = next;
-        // 1023.95 would be printed as 1024.0.
-        if value < 1023.95 {
+        // 1023.5 would be printed as 1024.
+        if value < 1023.5 {
             break;
         }
     }
-    format!("{value:.*} {unit}", if value < 9.995 { 2 } else { 1 })
+    // No more than four digits, so that the numbers stay about as wide while they change.
+    let decimals = match value {
+        ..9.995 => 2,
+        ..999.95 => 1,
+        _ => 0,
+    };
+    format!("{value:.decimals$} {unit}")
 }
 
 pub fn rate(bytes_per_second: f64) -> String {

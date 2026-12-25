@@ -5,7 +5,8 @@ use gpui_kit::{
     App, Context, HighlightStyle, Hsla, SharedString, Task, UnderlineStyle, Window,
     base::input::{
         CompletionProvider, EditorState, FoldRange, HighlightStyleResolver, HoverProvider, InputEdit,
-        InputHighlighter, Rope, RopeExt as _, TextDecoration, TextDecorationCollection,
+        InputHighlighter, LineDecoration, LineDecorationProvider, Rope, RopeExt as _, TextDecoration,
+        TextDecorationCollection,
     },
     px,
 };
@@ -21,6 +22,7 @@ pub fn install(state: &mut EditorState, cx: &mut Context<EditorState>) -> Marks 
         underlines: state.create_decorations_collection(Vec::new(), cx),
         messages: Rc::new(Messages(RefCell::default())),
     };
+    state.create_line_decorations_collection(marks.messages.clone(), cx);
     state.set_highlighter_factory(Rc::new(|_| Some(Box::<Highlighter>::default())), cx);
     let lsp = state.lsp_mut();
     lsp.completion_provider = Some(Rc::new(KeyNames));
@@ -30,11 +32,15 @@ pub fn install(state: &mut EditorState, cx: &mut Context<EditorState>) -> Marks 
 
 pub struct Mark {
     pub range: Range<usize>,
+    /// If this whole line stands out.
+    pub line: Option<usize>,
     pub message: SharedString,
-    pub color: Hsla,
+    /// `None` for what only says something and is nothing to fix.
+    pub color: Option<Hsla>,
 }
 
-/// Underlined places in the text that explain themselves under the mouse. The toolkit's own
+/// Places in the text that explain themselves under the mouse. Problems are underlined, and their whole line has a
+/// touch of their colour, so that a look finds them. The toolkit's own
 /// diagnostics would do the same, but without tree-sitter their popups have no background.
 pub struct Marks {
     underlines: TextDecorationCollection,
@@ -44,18 +50,33 @@ pub struct Marks {
 impl Marks {
     pub fn set(&self, marks: Vec<Mark>, cx: &mut App) {
         let underline = |mark: &Mark| {
-            let style = UnderlineStyle { thickness: px(1.), color: Some(mark.color), wavy: true };
-            TextDecoration::new(
-                mark.range.clone(),
-                HighlightStyle { underline: Some(style), ..Default::default() },
-            )
+            let style = UnderlineStyle { thickness: px(1.), color: Some(mark.color?), wavy: true };
+            let style = HighlightStyle { underline: Some(style), ..Default::default() };
+            Some(TextDecoration::new(mark.range.clone(), style))
         };
-        self.underlines.set(marks.iter().map(underline).collect(), cx);
+        let underlines = marks.iter().filter_map(underline).collect();
         self.messages.0.replace(marks);
+        self.underlines.set(underlines, cx);
     }
 }
 
 struct Messages(RefCell<Vec<Mark>>);
+
+impl LineDecorationProvider for Messages {
+    fn line_decorations(&self, rows: Range<usize>, _: &App) -> Vec<LineDecoration> {
+        let marks = self.0.borrow();
+        let mut lines: Vec<_> = marks
+            .iter()
+            .filter_map(|mark| {
+                let line = mark.line.filter(|line| rows.contains(line))?;
+                Some(LineDecoration::new(line).with_background(mark.color?.opacity(0.07)))
+            })
+            .collect();
+        // Two on one line would add up.
+        lines.dedup_by_key(|line| line.row());
+        lines
+    }
+}
 
 impl HoverProvider for Messages {
     fn hover(

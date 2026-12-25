@@ -15,6 +15,7 @@ actions!(
         HideSelected,
         DeleteSelected,
         Save,
+        NextProblem,
         FocusFilter,
         Back,
         CloseMessage,
@@ -47,6 +48,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-,", OpenSettings, shell),
         KeyBinding::new("ctrl-e", EditTunnel, shell),
         KeyBinding::new("ctrl-s", Save, shell),
+        KeyBinding::new("f8", NextProblem, Some("Editing")),
         KeyBinding::new("ctrl-f", FocusFilter, shell),
         KeyBinding::new("escape", Back, shell),
         // Comes before the one above, and leaves the key to it if there is no message.

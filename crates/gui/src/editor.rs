@@ -7,26 +7,30 @@ use crate::{
     backend::{Backend, Failure},
     config_text::{self, Edit},
     format,
+    page::is_low,
     state::Store,
     syntax::{self, Mark, Marks},
-    widgets::{Tone, banner, is_narrow, literal, revive},
+    widgets::{Copy, Tone, banner, is_narrow, literal, margin, mono, revive},
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, Focusable as _, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
-    base::input::{Position, RopeExt as _},
+    base::input::{Position, Rope, RopeExt as _},
     component::{
-        ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
-        clipboard::Clipboard,
         h_flex,
-        input::{Editor as CodeEditor, EditorState, Input, InputEvent, InputState},
+        input::{
+            Editor as CodeEditor, EditorState, GutterStyle, IndentInline, Input, InputEvent, InputState,
+            OutdentInline,
+        },
+        tooltip::Tooltip,
         v_flex,
     },
     div,
     prelude::FluentBuilder as _,
-    px,
+    px, transparent_black,
 };
 use std::{mem, ops::Range, time::Duration};
 use wgrs_common::dbus::{Error, SaveRequest, TunnelInfo};
@@ -35,8 +39,6 @@ use zeroize::{Zeroize as _, Zeroizing};
 
 /// Typing pauses this long before the config is checked.
 const PAUSE: Duration = Duration::from_millis(150);
-/// Whoever has more problems than this has to fix some first.
-const PROBLEMS_SHOWN: usize = 50;
 /// As many as the parser reports of its own.
 const MAX_DECEPTIVE: usize = 128;
 
@@ -74,6 +76,7 @@ impl Stored {
 /// What the last check found.
 #[derive(Default)]
 struct Checked {
+    lines: usize,
     problems: Vec<Problem>,
     /// Nothing to fix, only shown in the text.
     remarks: Vec<Problem>,
@@ -85,31 +88,47 @@ struct Checked {
 
 struct Problem {
     severity: Severity,
+    /// There is no value yet, which is nothing that the user did wrong.
+    is_missing: bool,
     line: usize,
     span: Range<usize>,
     message: SharedString,
 }
 
+impl Problem {
+    /// Where somebody who wants to fix it goes on.
+    fn place(&self, text: &Rope) -> usize {
+        if self.is_missing { text.line_end_offset(self.line) } else { self.span.start }
+    }
+}
+
 fn check(text: &str) -> Checked {
     let parsed = wgrs_core::parse(text);
     let errors = parsed.error_count();
+    let has_no_value = |line: usize| {
+        let line = text.lines().nth(line).unwrap_or_default();
+        line.split_once('=').is_some_and(|(_, value)| value.trim().is_empty())
+    };
     let problems = parsed.diagnostics.into_iter().map(|problem| Problem {
         severity: problem.severity,
+        is_missing: problem.severity == Severity::Error && has_no_value(problem.line),
         line: problem.line,
         span: problem.span,
-        message: problem.message.replace('`', "'").into(),
+        message: format::sentence(&problem.message.replace('`', "'")).into(),
     });
     let (remarks, mut problems): (Vec<_>, Vec<_>) =
         problems.partition(|problem| problem.severity == Severity::Info);
     let deceptive = config_text::deceptive_commands(text).take(MAX_DECEPTIVE);
     problems.extend(deceptive.map(|(line, span, characters)| Problem {
         severity: Severity::Warning,
+        is_missing: false,
         line,
         span,
-        message: format!("special characters can make this command look different: {characters}").into(),
+        message: format!("Special characters can make this command look different: {characters}").into(),
     }));
-    problems.sort_by_key(|problem| problem.line);
+    problems.sort_by_key(|problem| (problem.line, problem.span.start));
     Checked {
+        lines: line_count(text),
         problems,
         remarks,
         errors,
@@ -117,6 +136,11 @@ fn check(text: &str) -> Checked {
         has_hooks: !parsed.config.interface.hooks.is_empty(),
         save_config: parsed.config.interface.save_config,
     }
+}
+
+/// As the text field counts them.
+fn line_count(text: &str) -> usize {
+    1 + text.matches('\n').count()
 }
 
 enum Message {
@@ -133,6 +157,7 @@ enum Message {
 struct Working {
     /// Whether the tunnel was active at the start. Saving can rename or reconnect it.
     active: bool,
+    label: &'static str,
     _task: Task<()>,
 }
 
@@ -209,13 +234,19 @@ impl Editor {
                     this.message = None;
                     this.check_name(cx);
                 }
+                // For a new tunnel that is the first value to fill in.
+                InputEvent::PressEnter { .. } if this.is_new() && !this.checked.problems.is_empty() => {
+                    this.next_problem(window, cx);
+                }
                 InputEvent::PressEnter { .. } => this.text.update(cx, |text, cx| text.focus(window, cx)),
                 _ => {}
             }),
             cx.subscribe_in(&text, window, |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.message = None;
-                    this.check_text(PAUSE, window, cx);
+                    // The marks of whole lines would stay behind when those move.
+                    let moved = this.text.read(cx).text().lines_len() != this.checked.lines;
+                    this.check_text(if moved { Duration::ZERO } else { PAUSE }, window, cx);
                 }
             }),
         ];
@@ -247,6 +278,10 @@ impl Editor {
     pub fn is_dirty(&self, cx: &App) -> bool {
         self.name.read(cx).value() != self.original.0
             || *self.text.read(cx).text() != *self.original.1.as_str()
+    }
+
+    pub fn is_new(&self) -> bool {
+        self.stored.is_none()
     }
 
     /// Whether a call is running. The editor has to stay until it knows the answer.
@@ -292,7 +327,13 @@ impl Editor {
             } else {
                 problem.span.clone()
             };
-            Mark { range, message: problem.message.clone(), color: severity_color(problem.severity, cx) }
+            let color = match problem.severity {
+                Severity::Info => None,
+                _ if problem.is_missing => Some(cx.theme().muted_foreground),
+                severity => Some(severity_color(severity, cx)),
+            };
+            let line = (problem.severity != Severity::Info && !problem.is_missing).then_some(problem.line);
+            Mark { range, line, message: problem.message.clone(), color }
         });
         self.marks.set(marks.collect(), cx);
         self.checked = checked;
@@ -301,9 +342,9 @@ impl Editor {
 
     fn jump_to(&mut self, problem: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(problem) = self.checked.problems.get(problem) else { return };
-        let start = problem.span.start;
+        let place = problem.place(self.text.read(cx).text());
         self.text.update(cx, |state, cx| {
-            let position: Position = state.text().offset_to_position(start);
+            let position: Position = state.text().offset_to_position(place);
             state.set_cursor_position(position, window, cx);
         });
     }
@@ -342,8 +383,28 @@ impl Editor {
         cx.notify();
     }
 
-    fn work(&mut self, task: Task<()>, cx: &mut Context<Self>) {
-        self.working = Some(Working { active: self.is_active(cx), _task: task });
+    /// The problem at the cursor or, if there is none, the next one after it.
+    fn current_problem(&self, cx: &App) -> Option<usize> {
+        let state = self.text.read(cx);
+        let cursor = state.cursor();
+        let line = state.text().offset_to_position(cursor).line as usize;
+        let problems = &self.checked.problems;
+        let here = problems.iter().rposition(|problem| problem.line == line && problem.span.start <= cursor);
+        here.or_else(|| problems.iter().position(|problem| problem.line >= line))
+            .or_else(|| (!problems.is_empty()).then_some(0))
+    }
+
+    fn next_problem(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(current) = self.current_problem(cx) else { return };
+        let state = self.text.read(cx);
+        let is_there = self.checked.problems[current].place(state.text()) == state.cursor()
+            && state.focus_handle(cx).is_focused(window);
+        let next = if is_there { (current + 1) % self.checked.problems.len() } else { current };
+        self.jump_to(next, window, cx);
+    }
+
+    fn work(&mut self, label: &'static str, task: Task<()>, cx: &mut Context<Self>) {
+        self.working = Some(Working { active: self.is_active(cx), label, _task: task });
         cx.notify();
     }
 
@@ -360,9 +421,9 @@ impl Editor {
         if !self.is_active(cx) {
             None
         } else if self.stored_name().is_some_and(|stored| *stored != self.name.read(cx).value()) {
-            Some("A connected tunnel has to reconnect to get a new name. Use “Save and reconnect”.")
+            Some("A new name needs a reconnect.")
         } else if self.checked.save_config {
-            Some("SaveConfig would undo your changes at the next disconnect. Use “Save and reconnect”.")
+            Some("With SaveConfig, only a reconnect keeps changes.")
         } else {
             None
         }
@@ -378,8 +439,8 @@ impl Editor {
             self.name.update(cx, |name, cx| name.focus(window, cx));
             return;
         }
-        if !reconnect && let Some(reason) = self.must_reconnect(cx) {
-            self.message = Some(Message::Hint(reason));
+        if !reconnect && self.must_reconnect(cx).is_some() {
+            self.message = Some(Message::Hint("This needs “Save and reconnect”."));
             cx.notify();
             return;
         }
@@ -452,7 +513,7 @@ impl Editor {
                 cx.notify();
             });
         });
-        self.work(task, cx);
+        self.work(if reconnect { "Reconnecting…" } else { "Saving…" }, task, cx);
     }
 
     fn stop_working(&mut self, cx: &mut Context<Self>) {
@@ -486,153 +547,142 @@ impl Editor {
                 cx.notify();
             });
         });
-        self.work(task, cx);
+        self.work("Reloading…", task, cx);
     }
 
+    /// The name and the buttons are where they are in the details, so that nothing jumps.
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let working = self.working.is_some();
+        let narrow = is_narrow(window);
+        let working = self.working.as_ref().map(|working| working.label);
         let invalid = self.checked.errors > 0 || self.name_error.is_some();
         let active = self.is_active(cx);
-        let must_reconnect = self.must_reconnect(cx);
+        let must_reconnect = self.must_reconnect(cx).is_some();
         let save = |id: &'static str, label: &'static str, reconnect: bool| {
-            Button::new(id).label(label).disabled(working || invalid).on_click(
+            Button::new(id).label(label).disabled(working.is_some() || invalid).on_click(
                 cx.listener(move |this, _: &ClickEvent, window, cx| this.save(reconnect, false, window, cx)),
             )
         };
-        let title = match self.stored_name() {
-            Some(name) => format!("Edit {name}"),
-            None => "New tunnel".into(),
+        let main = match active {
+            true => save("save-reconnect", working.unwrap_or("Save and reconnect"), true),
+            false => save("save", working.unwrap_or("Save"), false).tooltip_with_action("Save", &Save, None),
+        };
+        let later = (active && !must_reconnect && working.is_none()).then(|| {
+            save("save", "Save", false).tooltip_with_action(
+                "Takes effect with the next connection",
+                &Save,
+                None,
+            )
+        });
+        let back = || {
+            Button::new("back")
+                .ghost()
+                .tooltip_with_action("Back", &Back, None)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Close)))
+        };
+        // As high as the buttons, and as the line below the name in the details.
+        let below = div().h_5().text_sm().line_height(px(20.));
+        let below = match (&self.name_error, &self.checked.public_key) {
+            (Some(error), _) => below.h_auto().text_color(cx.theme().danger).child(error.clone()),
+            (None, Some(key)) => below
+                .flex()
+                .gap_3()
+                .child(div().flex_none().text_color(cx.theme().muted_foreground).child("Public key"))
+                .child(div().min_w_0().child(Copy::new(
+                    "public-key",
+                    key.clone(),
+                    mono(key.clone(), cx).truncate(),
+                ))),
+            (None, None) => below.text_color(cx.theme().muted_foreground).child("No valid private key"),
         };
         h_flex()
             .flex_none()
             .flex_wrap()
-            .gap_2()
-            .px_3()
-            .py_3()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .items_start()
+            .gap_x_4()
+            .gap_y_3()
+            .px(margin(window))
+            .pt_3()
+            .pb_4()
+            .when(narrow, |header| {
+                header.gap_x_2().gap_y_2().pb_3().child(back().ml(px(-8.)).icon(IconName::ArrowLeft))
+            })
             .child(
-                Button::new("back")
-                    .ghost()
-                    .icon(IconName::ArrowLeft)
-                    .tooltip_with_action("Back", &Back, None)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Close))),
+                v_flex()
+                    .flex_1()
+                    .min_w(px(140.))
+                    .gap_1()
+                    .child(self.name_input(window, cx))
+                    .when(!is_low(window) || self.name_error.is_some(), |title| title.child(below)),
             )
-            .child(div().flex_1().min_w(px(120.)).truncate().font_semibold().child(title))
             .child(
                 h_flex()
                     .flex_none()
                     .gap_2()
-                    .when(working, |actions| {
-                        actions
-                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child("Working…"))
-                    })
-                    .map(|actions| {
-                        if active {
-                            actions
-                                .child(
-                                    save("save", "Save", false)
-                                        .disabled(working || invalid || must_reconnect.is_some())
-                                        .tooltip_with_action(
-                                            must_reconnect.unwrap_or("Takes effect with the next connection"),
-                                            &Save,
-                                            None,
-                                        ),
-                                )
-                                .child(save("save-reconnect", "Save and reconnect", true).primary())
-                        } else {
-                            actions.child(
-                                save("save", "Save", false)
-                                    .primary()
-                                    .tooltip_with_action("Save", &Save, None),
-                            )
-                        }
-                    }),
+                    .when(!narrow, |actions| actions.child(back().label("Cancel")))
+                    .children(later)
+                    .child(main.primary()),
             )
-            .when(is_narrow(window), |header| header.gap_y_3())
     }
 
-    fn fields(&self, cx: &mut Context<Self>) -> Div {
-        let label = |text: &'static str| {
-            div().flex_none().w(px(80.)).text_sm().text_color(cx.theme().muted_foreground).child(text)
+    /// Looks like the title that it is, and like something that can be changed.
+    fn name_input(&self, window: &Window, cx: &App) -> Div {
+        let theme = cx.theme();
+        let hover = theme.accent;
+        let border = match &self.name_error {
+            Some(_) => theme.danger,
+            None if self.name.focus_handle(cx).is_focused(window) => theme.ring,
+            None => transparent_black(),
         };
-        let public_key = match &self.checked.public_key {
-            Some(key) => h_flex()
-                .min_w_0()
-                .gap_1()
-                .child(
-                    div()
-                        .truncate()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_size(cx.theme().mono_font_size)
-                        .child(key.clone()),
-                )
-                .child(Clipboard::new("public-key").value(key.clone()).tooltip("Copy")),
-            None => div().text_sm().text_color(cx.theme().muted_foreground).child("No valid private key"),
-        };
-        v_flex()
-            .flex_none()
-            .gap_2()
+        div()
+            .max_w(px(320.))
+            // The text is where the title is in the details.
+            .ml(px(-9.))
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(border)
+            .bg(theme.muted)
+            .hover(move |name| name.bg(hover))
             .child(
-                h_flex().gap_3().child(label("Name")).child(
-                    div().flex_1().max_w(px(280.)).child(
-                        Input::new(&self.name)
-                            .disabled(self.working.is_some())
-                            .aria_label("Name")
-                            .when(self.name_error.is_some(), |input| input.border_color(cx.theme().danger)),
-                    ),
-                ),
+                Input::new(&self.name)
+                    .appearance(false)
+                    .disabled(self.working.is_some())
+                    .aria_label("Name")
+                    .h(px(30.))
+                    .px_2()
+                    .text_xl()
+                    .font_semibold(),
             )
-            .children(self.name_error.clone().map(|error| {
-                h_flex()
-                    .gap_3()
-                    .child(label(""))
-                    .child(div().flex_1().text_sm().text_color(cx.theme().danger).child(error))
-            }))
-            .child(h_flex().gap_3().h(px(28.)).child(label("Public key")).child(public_key.flex_1()))
     }
 
-    fn helpers(&self, cx: &mut Context<Self>) -> Div {
-        let working = self.working.is_some();
+    fn tools(&self, cx: &mut Context<Self>) -> Div {
+        let tool = |id: &'static str, label: &'static str, tooltip: &'static str| {
+            Button::new(id).ghost().small().label(label).tooltip(tooltip).disabled(self.working.is_some())
+        };
         h_flex()
             .flex_none()
-            .flex_wrap()
-            .gap_2()
+            .child(tool("add-peer", "Add peer", "Adds a section at the end").icon(IconName::Plus).on_click(
+                cx.listener(|this, _, window, cx| {
+                    let text = Zeroizing::new(this.text.read(cx).text().to_string());
+                    this.apply(config_text::add_peer(&text), window, cx);
+                }),
+            ))
             .child(
-                Button::new("add-peer")
-                    .outline()
-                    .disabled(working)
-                    .small()
-                    .label("Add peer")
-                    .icon(IconName::Plus)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let text = Zeroizing::new(this.text.read(cx).text().to_string());
-                        this.apply(config_text::add_peer(&text), window, cx);
-                    })),
+                tool(
+                    "add-preshared",
+                    "Preshared key",
+                    "Generates one for the peer at the cursor. The peer needs the same key.",
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.with_key(
+                        wgrs_core::SecretKey::generate_preshared(),
+                        config_text::set_preshared_key,
+                        window,
+                        cx,
+                    );
+                })),
             )
             .child(
-                Button::new("add-preshared")
-                    .outline()
-                    .disabled(working)
-                    .small()
-                    .label("Add preshared key")
-                    .tooltip("Generates a key for the peer at the cursor. The peer needs the same key.")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.with_key(
-                            wgrs_core::SecretKey::generate_preshared(),
-                            config_text::set_preshared_key,
-                            window,
-                            cx,
-                        );
-                    })),
-            )
-            .child(
-                Button::new("new-key")
-                    .outline()
-                    .disabled(working)
-                    .small()
-                    .label("New key pair")
-                    .tooltip("Replaces the private key. The peers need the new public key.")
+                tool("new-key", "New keys", "Replaces the private key. The peers need the new public key.")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.with_key(
                             wgrs_core::SecretKey::generate(),
@@ -660,7 +710,6 @@ impl Editor {
                     .gap_2()
                     .child(
                         Button::new("reload")
-                            .outline()
                             .small()
                             .label("Reload")
                             .tooltip("Discard your changes")
@@ -668,7 +717,6 @@ impl Editor {
                     )
                     .child(
                         Button::new("overwrite")
-                            .outline()
                             .small()
                             .label("Overwrite")
                             .tooltip("Replace what is stored with your version")
@@ -687,59 +735,95 @@ impl Editor {
         })
     }
 
-    fn problems(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let count = self.checked.problems.len();
-        let shown = &self.checked.problems[..count.min(PROBLEMS_SHOWN)];
-        let last_line = shown.iter().map(|problem| problem.line + 1).max()?;
-        // “Line ” and the digits.
-        let line_width = px(32. + 9. * last_line.to_string().len() as f32);
-        let rows = (0..shown.len()).map(|index| self.problem(index, line_width, cx)).collect::<Vec<_>>();
-        let more = (count > PROBLEMS_SHOWN).then(|| {
-            let text = format!("and {} more", count - PROBLEMS_SHOWN);
-            div().px_2().text_sm().text_color(cx.theme().muted_foreground).child(text)
-        });
-        let list = div().id("problems").max_h(px(132.)).overflow_y_scroll().children(rows).children(more);
-        // Only the first ones are visible without scrolling.
-        let title = (count > 1).then(|| {
-            div().px_2().text_sm().text_color(cx.theme().muted_foreground).child(format!("{count} problems"))
-        });
-        Some(v_flex().flex_none().gap_1().children(title).child(list).into_any_element())
+    /// The one line that says what there is to fix or to know before saving.
+    fn status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let line = || h_flex().min_w_0().items_start().gap_2().text_sm().line_height(px(20.));
+        let note = |icon: IconName, color, text: &'static str| {
+            line()
+                .py(px(2.))
+                .child(Icon::new(icon).size_4().mt(px(2.)).flex_none().text_color(color))
+                .child(div().min_w_0().text_color(theme.sidebar_foreground).child(text))
+                .into_any_element()
+        };
+        let must_reconnect = self.must_reconnect(cx);
+        // What prevents saving comes first, and what is only odd comes last.
+        if let Some(reason) = must_reconnect.filter(|_| self.checked.errors == 0) {
+            return Some(note(IconName::Info, theme.muted_foreground, reason));
+        }
+        if let Some(current) = self.current_problem(cx) {
+            let count = self.checked.problems.len();
+            let problem = &self.checked.problems[current];
+            let (icon, color) = match problem.severity {
+                _ if problem.is_missing => (IconName::Info, theme.muted_foreground),
+                Severity::Error => (IconName::CircleAlert, theme.danger),
+                _ => (IconName::TriangleAlert, theme.warning),
+            };
+            let place = match count {
+                1 => format!("Line {}", problem.line + 1),
+                _ => format!("Line {}, {} of {count}", problem.line + 1, current + 1),
+            };
+            let (hover, ring) = (theme.accent, theme.ring);
+            return Some(
+                line()
+                    .id("problem")
+                    .role(Role::Button)
+                    .aria_label(format!("{place}: {}", problem.message))
+                    .tab_index(0)
+                    .ml(px(-7.))
+                    .px(px(6.))
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .cursor_pointer()
+                    .hover(move |line| line.bg(hover))
+                    .focus_visible(move |line| line.border_color(ring))
+                    .tooltip(move |window, cx| {
+                        let text = if count == 1 { "Go there" } else { "Go to the next one" };
+                        Tooltip::new(text).action(&NextProblem, None).build(window, cx)
+                    })
+                    .child(Icon::new(icon).size_4().mt(px(2.)).flex_none().text_color(color))
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .flex_wrap()
+                            .gap_x_3()
+                            .child(div().min_w_0().child(problem.message.clone()))
+                            .child(div().flex_none().text_color(theme.muted_foreground).child(place)),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.next_problem(window, cx)))
+                    .into_any_element(),
+            );
+        }
+        if self.checked.has_hooks {
+            let text = "The commands run as root. Changing them takes an administrator password.";
+            return Some(note(IconName::TriangleAlert, theme.warning, text));
+        }
+        let text = "“Save” takes effect with the next connection.";
+        (self.is_active(cx) && self.is_dirty(cx)).then(|| note(IconName::Info, theme.muted_foreground, text))
     }
 
-    fn problem(&self, index: usize, line_width: Pixels, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let problem = &self.checked.problems[index];
+    /// Below the text: what there is to say about it, and what helps to write it.
+    fn bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let status = self.status(cx);
         h_flex()
-            .id(index)
-            .w_full()
-            .items_start()
-            .px_2()
-            .py(px(3.))
-            .gap_2()
-            .rounded(theme.radius)
-            .text_sm()
-            .line_height(px(20.))
-            .cursor_pointer()
-            .hover(|row| row.bg(theme.list_hover))
-            .child(
-                div()
-                    .flex_none()
-                    .mt(px(7.))
-                    .size(px(6.))
-                    .rounded_full()
-                    .bg(severity_color(problem.severity, cx)),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(line_width)
-                    .whitespace_nowrap()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("Line {}", problem.line + 1)),
-            )
-            .child(div().flex_1().min_w_0().child(problem.message.clone()))
-            .on_click(cx.listener(move |this, _, window, cx| this.jump_to(index, window, cx)))
-            .into_any_element()
+            .flex_none()
+            .flex_wrap()
+            .gap_x_4()
+            .gap_y_1()
+            // In one line with the bar below the list, unless there is much to say.
+            .min_h(px(44.))
+            .px(margin(window))
+            .py(px(6.))
+            .border_t_1()
+            .border_color(cx.theme().border)
+            // Around the content, so that what can be clicked ends with it.
+            .children(status.map(|status| h_flex().flex_1().min_w(px(240.)).child(status)))
+            .child(match is_narrow(window) {
+                true => self.tools(cx).ml(px(-8.)),
+                false => self.tools(cx).ml_auto().mr(px(-8.)),
+            })
     }
 }
 
@@ -805,36 +889,40 @@ fn save(
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex().size_full().key_context("Editing").child(self.header(window, cx)).child(
-            v_flex()
-                .id("content")
-                .flex_1()
-                .min_h_0()
-                // In a small window not everything fits.
-                .overflow_y_scroll()
-                .gap_3()
-                .p_4()
-                .children(self.message(cx))
-                .child(self.fields(cx))
-                .child(self.helpers(cx))
-                .child(
-                    div().flex_1().min_h(px(120.)).font_features(literal()).child(
+        let message =
+            self.message(cx).map(|message| div().flex_none().px(margin(window)).pb_4().child(message));
+        v_flex()
+            .size_full()
+            .key_context("Editing")
+            .on_action(cx.listener(|this, _: &NextProblem, window, cx| this.next_problem(window, cx)))
+            .child(self.header(window, cx))
+            .children(message)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .font_features(literal())
+                    // Indenting means nothing in a config, and the keyboard could not leave it.
+                    .capture_action(|_: &IndentInline, window, cx| {
+                        cx.stop_propagation();
+                        window.focus_next(cx);
+                    })
+                    .capture_action(|_: &OutdentInline, window, cx| {
+                        cx.stop_propagation();
+                        window.focus_prev(cx);
+                    })
+                    .child(
                         CodeEditor::new(&self.text)
+                            .bordered(false)
+                            .rounded_none()
+                            .gutter_style(GutterStyle::default().with_gap(px(16.)))
                             .h_full()
                             .readonly(self.working.is_some())
                             .aria_label("Config"),
                     ),
-                )
-                .children(self.problems(cx))
-                .when(self.checked.has_hooks, |pane| {
-                    pane.child(banner(
-                        Tone::Warning,
-                        "PreUp, PostUp, PreDown and PostDown commands run as root. \
-                             Saving new or changed ones asks for an administrator password.",
-                        None,
-                        cx,
-                    ))
-                }),
-        )
+            )
+            .child(self.bar(window, cx))
     }
 }

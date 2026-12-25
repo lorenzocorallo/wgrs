@@ -82,21 +82,40 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// What it does, and its keys.
+pub type Shortcut = (&'static str, &'static [&'static str]);
+
 /// For the overview, in the order people need them.
-pub const SHORTCUTS: [(&str, &[&str]); 15] = [
-    ("Choose a tunnel", &["up", "down"]),
-    ("Connect or disconnect", &["space"]),
-    ("Show details", &["enter"]),
-    ("Select several", &["shift-up", "shift-down"]),
-    ("Select all", &["ctrl-a"]),
-    ("Filter", &["ctrl-f"]),
-    ("New tunnel", &["ctrl-n"]),
-    ("Import", &["ctrl-o"]),
-    ("Edit", &["ctrl-e"]),
-    ("Delete", &["delete"]),
-    ("Save", &["ctrl-s"]),
-    ("Settings", &["ctrl-,"]),
-    ("Keyboard shortcuts", &["f1"]),
-    ("Close a message or go back", &["escape"]),
-    ("Quit", &["ctrl-q"]),
+pub const SHORTCUTS: [(&str, &[Shortcut]); 3] = [
+    (
+        "In the list",
+        &[
+            ("Choose a tunnel", &["up", "down"]),
+            ("Connect or disconnect", &["space"]),
+            ("Show details", &["enter"]),
+            ("Select several", &["shift-up", "shift-down"]),
+            ("Select all", &["ctrl-a"]),
+            ("Filter", &["ctrl-f"]),
+        ],
+    ),
+    (
+        "Tunnels",
+        &[
+            ("New", &["ctrl-n"]),
+            ("Import", &["ctrl-o"]),
+            ("Edit", &["ctrl-e"]),
+            ("Delete", &["delete"]),
+            ("Save", &["ctrl-s"]),
+            ("Next problem in a config", &["f8"]),
+        ],
+    ),
+    (
+        "Window",
+        &[
+            ("Go back, or close a message", &["escape"]),
+            ("Settings", &["ctrl-,"]),
+            ("These shortcuts", &["f1"]),
+            ("Quit", &["ctrl-q"]),
+        ],
+    ),
 ];

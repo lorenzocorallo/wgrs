@@ -18,7 +18,7 @@ use crate::{
     setup::Setup,
     state::{Notice, Status, Store},
     theme,
-    widgets::{LIST_WIDTH, is_narrow, message_page, revive, tunnel_mark},
+    widgets::{LIST_WIDTH, heading, is_narrow, message_page, revive, tunnel_mark},
 };
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Context, Div, DragMoveEvent, Entity, EntityId, EventEmitter,
@@ -766,23 +766,40 @@ impl Shell {
 
     fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let answered = self.answered(cx);
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let answered = answered.clone();
-            let rows = SHORTCUTS.iter().map(|(what, keys)| {
-                let keys = keys.iter().filter_map(|key| Keystroke::parse(key).ok()).map(Kbd::new);
-                h_flex()
-                    .justify_between()
-                    .py_1()
-                    .text_sm()
-                    .child(div().text_color(cx.theme().muted_foreground).child(*what))
-                    .child(h_flex().gap_1().children(keys))
-            });
+            let is_wide = !is_narrow(window);
+            let group = |(title, shortcuts): &(&'static str, &[Shortcut])| {
+                let rows = shortcuts.iter().map(|(what, keys)| {
+                    let keys = keys.iter().filter_map(|key| Keystroke::parse(key).ok()).map(Kbd::new);
+                    h_flex()
+                        .justify_between()
+                        .gap_4()
+                        .h(px(28.))
+                        .child(
+                            div().min_w_0().truncate().text_color(cx.theme().sidebar_foreground).child(*what),
+                        )
+                        .child(h_flex().flex_none().gap_1().children(keys))
+                });
+                v_flex().text_sm().child(heading(*title, cx).pb_1()).children(rows)
+            };
+            let [list, tunnels, app] = SHORTCUTS.each_ref().map(group);
+            let content = match is_wide {
+                true => h_flex()
+                    .items_start()
+                    .gap_10()
+                    .child(list.flex_1().min_w_0())
+                    .child(v_flex().flex_1().min_w_0().gap_5().child(tunnels).child(app)),
+                false => v_flex().gap_5().child(list).child(tunnels).child(app),
+            };
             dialog
                 .entrance(DialogEntrance::FadeSlide)
+                .centered()
+                .bg(cx.theme().popover)
                 .title("Keyboard shortcuts")
-                .w(px(360.))
+                .w(if is_wide { px(600.) } else { px(360.) })
                 .on_close(move |_, window, cx| answered(window, cx))
-                .child(v_flex().children(rows))
+                .child(content.pt_2().pb_2())
         });
     }
 

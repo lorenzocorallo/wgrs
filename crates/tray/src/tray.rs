@@ -14,7 +14,7 @@ use std::{
     process::Command,
     thread,
 };
-use wgrs_common::dbus::{Error, Outcome, TunnelInfo};
+use wgrs_common::dbus::{CANCELLED, Error, Outcome, TunnelInfo};
 
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));
 
@@ -154,12 +154,13 @@ impl Tray {
         if let Some(active) = active {
             self.set_active(active);
         }
-        // Disconnecting a tunnel makes an earlier attempt to connect it fail, as intended.
+        // Disconnecting a tunnel here makes an earlier attempt to connect it fail, as intended.
         let is_current = |name: &str| self.switching.get(name).is_some_and(|s| s.id == switch.id);
         let mut failures = Vec::new();
         match result {
             Ok(outcomes) => {
-                let failed = outcomes.into_iter().filter(|o| !o.error.is_empty() && is_current(&o.name));
+                let is_failure = |error: &str| !error.is_empty() && error != CANCELLED;
+                let failed = outcomes.into_iter().filter(|o| is_failure(&o.error) && is_current(&o.name));
                 failures.extend(failed.map(|o| (o.name, o.error)));
             }
             Err(error) => {

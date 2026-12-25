@@ -18,7 +18,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use wgrs_common::links;
+use wgrs_common::{dbus::CANCELLED, links};
 use wgrs_core::TunnelName;
 
 /// How long the interface may take to come up. `wg-quick@.service` retries forever when a host name
@@ -130,7 +130,7 @@ impl Tunnels {
         let _alone = if full_tunnel {
             let interrupted = async {
                 turn.slot.interrupted(turn.interruptions).await;
-                Err(cancelled())
+                Err(self.cancelled())
             };
             Some(future::or(interrupted, async { Ok(self.full_tunnel.lock().await) }).await?)
         } else {
@@ -147,13 +147,19 @@ impl Tunnels {
             self.disconnect(name, turn).await?;
         }
         if !self.starting.borrow_mut().as_mut().is_some_and(|starting| starting.insert(name.clone())) {
-            return Err(cancelled());
+            return Err(self.cancelled());
         }
         let started = self.start(name, turn, &unit, &before).await;
         if let Some(starting) = self.starting.borrow_mut().as_mut() {
             starting.remove(name);
         }
         started
+    }
+
+    /// Why an attempt to connect was given up.
+    fn cancelled(&self) -> String {
+        let leaving = self.starting.borrow().is_none();
+        if leaving { "the wgrs service is stopping" } else { CANCELLED }.into()
     }
 
     /// Starts the unit and gives up when the interface does not come up in time.
@@ -189,7 +195,7 @@ impl Tunnels {
             }
             Attempt::Interrupted => {
                 self.disconnect(name, turn).await?;
-                Err(cancelled())
+                Err(self.cancelled())
             }
             Attempt::TimedOut => {
                 // Before stopping, because systemd then forgets the run, and wg-quick complains
@@ -265,8 +271,4 @@ impl Tunnels {
             (reason, log) => format!("{reason}: {log}"),
         }
     }
-}
-
-fn cancelled() -> String {
-    "the attempt to connect was cancelled".into()
 }

@@ -36,7 +36,7 @@ pub struct TunnelInfo {
     /// Why the file does not pass the checks of wgrs, or empty. The other fields are then best effort,
     /// and it cannot be saved as it is. Connecting may still work, because `wg-quick` accepts more.
     pub problem: String,
-    /// Identifies this exact file content; see [`SaveRequest::etag`].
+    /// Identifies this exact file content; see [`SaveRequest::etag`]. Empty when it cannot be read.
     pub etag: String,
     /// Empty when the config has no private key.
     pub public_key: String,
@@ -99,6 +99,10 @@ pub struct SaveRequest {
     /// an active tunnel.
     pub reconnect: bool,
 }
+
+/// [`Outcome::error`] of an attempt to connect that ended because of another request, for example to
+/// disconnect. The user wanted that, so it is not worth a message.
+pub const CANCELLED: &str = "the attempt to connect was cancelled";
 
 /// What happened to one item of a batch.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]

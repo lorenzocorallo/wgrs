@@ -12,7 +12,7 @@ use futures::{StreamExt as _, channel::mpsc};
 use gpui_kit::{Context, Entity, EventEmitter, SharedString, Subscription, Task};
 use std::{collections::HashMap, mem, rc::Rc, thread};
 use wgrs_common::{
-    dbus::{Outcome, TunnelInfo},
+    dbus::{CANCELLED, Outcome, TunnelInfo},
     links::LinkWatcher,
 };
 
@@ -379,6 +379,8 @@ impl Store {
                         let mut failed = Vec::new();
                         for name in &current {
                             match outcomes.iter().find(|outcome| outcome.name == *name) {
+                                // From the tray, for example.
+                                Some(outcome) if outcome.error == CANCELLED => {}
                                 Some(outcome) if !outcome.error.is_empty() => {
                                     let error = SharedString::from(format::sentence(&outcome.error));
                                     if doing == "connect" {

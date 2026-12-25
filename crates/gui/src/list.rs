@@ -378,6 +378,7 @@ impl TunnelList {
             (0, 0) if any_on => div().child("Connecting…"),
             (0, 0) => div().child("None connected"),
             (count, hidden) => v_flex()
+                .line_height(px(16.))
                 .child(div().truncate().child(format!("{count} connected")))
                 .when(hidden > 0, |text| text.child(format!("and {hidden} hidden"))),
         };

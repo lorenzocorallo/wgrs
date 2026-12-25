@@ -176,7 +176,8 @@ pub struct Importer {
     /// Belong to the tunnels in `found`.
     rows: Vec<Row>,
     names: Vec<TunnelName>,
-    /// The order on the screen: what cannot be imported comes last, before `unreadable`.
+    /// The order on the screen: first the tunnels with commands, because somebody has to read those. What
+    /// cannot be imported comes last, before `unreadable`.
     order: Vec<usize>,
     unreadable: Vec<Unreadable>,
     /// Existing tunnels that the user wants to have replaced.
@@ -478,7 +479,7 @@ impl Importer {
         let exists = |name: &TunnelName| store.owner(name.as_str()).is_some();
         self.names = self.found.names(exists, |name| self.replace.contains(name));
         self.order = (0..self.rows.len()).collect();
-        self.order.sort_by_key(|&row| self.rows[row].problem.is_some());
+        self.order.sort_by_key(|&row| (self.rows[row].problem.is_some(), self.rows[row].commands.is_empty()));
         let items = 1 + self.rows.len() + self.unreadable.len();
         if self.list.item_count() == items {
             self.list.remeasure();

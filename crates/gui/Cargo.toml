@@ -20,7 +20,7 @@ futures.workspace = true
 gpui-kit.workspace = true
 jiff.workspace = true
 lsp-types.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["process"] }
 serde_json.workspace = true
 wgrs-backup.workspace = true
 wgrs-common.workspace = true

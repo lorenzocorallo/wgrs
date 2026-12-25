@@ -96,7 +96,10 @@ impl Traffic {
                 rate.map(|rate| (x, (of(rate) / self.top).min(1.).sqrt() as f32))
             };
             let points: Vec<_> = self.past.iter().map(place).collect();
-            points.split(Option::is_none).map(|run| run.iter().flatten().copied().collect()).collect()
+            points
+                .split(Option::is_none)
+                .map(|run| from_the_edge(run.iter().flatten().copied().collect()))
+                .collect()
         };
         (line(|rate| rate.received), line(|rate| rate.sent))
     }
@@ -104,6 +107,16 @@ impl Traffic {
     pub fn peer(&self, public_key: &str) -> Option<&PeerStats> {
         self.peers.get(public_key)
     }
+}
+
+/// The oldest point is from before the minute. The line begins where it crosses the edge instead.
+fn from_the_edge(mut line: Line) -> Line {
+    if let [first, second, ..] = &mut line[..]
+        && first.0 < 0.
+    {
+        *first = (0., first.1 + (second.1 - first.1) * first.0 / (first.0 - second.0));
+    }
+    line
 }
 
 /// Moves the top of the chart to where it should be in several steps, so that one burst does not make everything
@@ -241,5 +254,23 @@ mod tests {
 
         let much_later = later + Duration::from_secs(60);
         assert_eq!(Traffic::new(stats(&[("a", 9000, 50)]), much_later, Some(second), false).rate, None);
+    }
+
+    /// Nothing clips the chart, so whatever is before its minute would be next to the panel.
+    #[test]
+    fn chart_stays_in_its_minute() {
+        let start = Instant::now();
+        let mut traffic = None;
+        for second in 0..=70 {
+            // Not on the second, as in life.
+            let at = start + Duration::from_millis(second * 1007);
+            let counters = stats(&[("a", 1000 * second * second, 50 * second)]);
+            traffic = Some(Traffic::new(counters, at, traffic, true));
+        }
+        let (received, sent) = traffic.unwrap().lines();
+        for line in [&received[..], &sent[..]].concat() {
+            assert_eq!((line[0].0, line.last().unwrap().0), (0., 1.));
+            assert!(line.is_sorted_by(|a, b| a.0 < b.0));
+        }
     }
 }

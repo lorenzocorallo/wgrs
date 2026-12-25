@@ -83,6 +83,8 @@ impl From<zbus::Error> for Failure {
             fdo::Error::AccessDenied(_)
             | fdo::Error::AuthFailed(_)
             | fdo::Error::InteractiveAuthorizationRequired(_) => Self::NotAuthorized("Access denied".into()),
+            // The service refused the call without looking at it.
+            fdo::Error::LimitsExceeded(message) => Self::Other(format::sentence(&message)),
             other => Self::Unreachable(other.to_string()),
         }
     }

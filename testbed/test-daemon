@@ -498,7 +498,7 @@ rm -r $store/dir.conf "$store/not a tunnel.conf" $store/a*.conf $store/-x.conf $
 
 section 'Large and many calls'
 mapfile -t facts < <(as tester hostile oversized 2>&1)
-is 'a 20 MiB call is refused' '20 MiB call: too much at once; try again later' "${facts[0]:-}"
+is 'a 20 MiB call is refused' '20 MiB call: this is too large; try fewer tunnels at once' "${facts[0]:-}"
 is 'so are too many names' '1001 names: at most 1000 tunnels at a time' "${facts[1]:-}"
 is '6000 peers are fine' '6000 peers: ok, listed: 6000 "", connected: "", counted: 6000, disconnected: ""' \
   "$(IFS=,; printf '%s' "${facts[*]:2:5}" | sed 's/,/, /g')"

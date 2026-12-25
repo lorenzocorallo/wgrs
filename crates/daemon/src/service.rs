@@ -201,34 +201,40 @@ impl Service {
             let header = message.header();
             let Some(sender) = header.sender() else { return };
             if message.data().len() > MAX_MESSAGE {
-                None
+                Err("this is too large; try fewer tunnels at once")
             } else {
                 let Ok(uid) = self.calls.user(sender).await else { return };
-                self.calls.admit(uid, message.data().len())
+                self.calls.admit(uid, message.data().len()).ok_or("too much at once; try again later")
             }
         };
-        let Some(ticket) = ticket else {
-            if let Some(permit) = self.refusals.try_acquire_arc() {
-                let error = fdo::Error::LimitsExceeded("too much at once; try again later".into());
-                let reply = error.create_reply(&message.header());
-                drop(message);
-                let callers = self.callers.clone();
-                self.executor
-                    .spawn(async move {
-                        if let Ok(reply) = reply {
-                            let _ = callers.send(&reply).await;
-                        }
-                        async_io::Timer::after(Duration::from_secs(1)).await;
-                        drop(permit);
-                    })
-                    .detach();
+        let ticket = match ticket {
+            Ok(ticket) => ticket,
+            Err(reason) => {
+                self.refuse(message, reason);
+                return;
             }
-            return;
         };
         let service = self.clone();
         // Failing to reply means that the caller is gone or the bus is, and then nobody is
         // interested in the error.
         self.executor.spawn(async move { drop(service.process(Call { message, ticket }).await) }).detach();
+    }
+
+    /// Answers a call that is not processed. At a limited rate, and beyond that not at all.
+    fn refuse(&self, message: Message, reason: &str) {
+        let Some(permit) = self.refusals.try_acquire_arc() else { return };
+        let reply = fdo::Error::LimitsExceeded(reason.into()).create_reply(&message.header());
+        drop(message);
+        let callers = self.callers.clone();
+        self.executor
+            .spawn(async move {
+                if let Ok(reply) = reply {
+                    let _ = callers.send(&reply).await;
+                }
+                async_io::Timer::after(Duration::from_secs(1)).await;
+                drop(permit);
+            })
+            .detach();
     }
 
     async fn process(self: &Rc<Self>, call: Call) -> zbus::Result<()> {

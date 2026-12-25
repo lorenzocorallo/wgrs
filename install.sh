@@ -81,6 +81,9 @@ main() {
       as_root dnf install ${yes:+-y} "$package" || fail "dnf did not install it, see above."
       ;;
     pkg.tar.zst)
+      if [ -e /usr/bin/wgrs ] && ! pacman -Qqo /usr/bin/wgrs >/dev/null 2>&1; then
+        fail "wgrs was installed from its source here. Remove that first, your tunnels stay: sudo packaging/install.sh --uninstall"
+      fi
       if ! pacman -T vulkan-driver >/dev/null; then
         drivers="usually nvidia-utils, vulkan-intel or vulkan-radeon"
         # Without a question, pacman would take the first one, whatever the graphics card.

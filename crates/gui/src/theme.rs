@@ -4,11 +4,11 @@ use crate::{frame, motion};
 use gpui_kit::{
     Anchor, App, AssetSource, Hsla, SharedString, Window, WindowAppearance,
     assets::{Assets, icon_assets},
-    base::input::CursorBlink,
+    base::{TooltipDefaults, input::CursorBlink},
     component::{Theme, ThemeConfig, ThemeMode, ThemeSet},
     px,
 };
-use std::{borrow::Cow, rc::Rc};
+use std::{borrow::Cow, rc::Rc, time::Duration};
 use wgrs_common::settings;
 
 icon_assets!(MoreIcons, [Keyboard]);
@@ -73,6 +73,9 @@ pub fn install(choice: settings::Theme, cx: &mut App) {
         theme.notification.placement = Anchor::BottomRight;
         theme.notification.margins.bottom = px(64.);
     });
+    // Long enough to reach the next button, which then shows its own at once. The keyboard can bring another page,
+    // and until this is over the tooltip stays on top of it.
+    TooltipDefaults::global(cx).with_grace_period(Duration::from_millis(50)).install(cx);
 }
 
 /// What says "connected" without words: the switch, the dot, the chart. The green for text is darker in the

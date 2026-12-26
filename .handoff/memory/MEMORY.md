@@ -1,0 +1,7 @@
+- [wgrs working agreement](wgrs-working-agreement.md) — model per role, review loop, signed + pushed conventional commits, few tests
+- [wgrs testbed gotchas](wgrs-testbed-gotchas.md) — strace as root fails silently, pkill ends the seat session, docker cp and /tmp, sway capability
+- [wgrs design decisions](wgrs-design-decisions.md) — why GUI/tray/daemon are separate, measured startup and memory
+- [gpui event delivery traps](gpui-event-delivery-traps.md) — events go to the window that drew the entity last, messages are outside the Shell key context
+- [gpui text traps](gpui-text-traps.md) — spaces vanish at line breaks, ligatures, invisible characters; how to compare
+- [gpui keymap crash](gpui-keymap-crash.md) — start panic on sway after the last keyboard left; use one wtype call per test
+- [wgrs acceptance rig](wgrs-acceptance-rig.md) — virtual mouse and keyboard that act like a user, Hyprland nested on the GPU, traps

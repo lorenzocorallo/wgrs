@@ -1,0 +1,3 @@
+#!/bin/sh
+# Counts password prompts: calls of polkit to the agent of a session.
+exec dbus-monitor --system "type='method_call',interface='org.freedesktop.PolicyKit1.AuthenticationAgent'" > /root/prompts.log 2>&1

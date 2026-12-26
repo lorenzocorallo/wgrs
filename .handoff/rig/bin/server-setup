@@ -1,0 +1,25 @@
+#!/bin/bash
+# WireGuard servers in namespaces, reachable over the address of this machine. Writes client configs to /srv/configs.
+set -e
+umask 077
+ip=$(ip -4 -o addr show eth0 | sed -E 's/.*inet ([0-9.]+).*/\1/')
+mkdir -p /srv/configs /srv/keys; cd /srv
+mk() { # NAME PORT NET CLIENT-ADDRESS EXTRA-INTERFACE EXTRA-PEER ALLOWED
+  local n=$1 port=$2 net=$3 addr=$4 ei=$5 ep=$6 allowed=$7
+  [ -f keys/$n.s ] || { wg genkey > keys/$n.s; wg genkey > keys/$n.c; wg genpsk > keys/$n.p; }
+  ip netns add ns-$n; ip link add ws-$port type wireguard
+  wg set ws-$port listen-port $port private-key keys/$n.s peer $(wg pubkey < keys/$n.c) preshared-key keys/$n.p allowed-ips ${addr%%/*}/32,fd00:$net::2/128
+  ip link set ws-$port netns ns-$n; ip -n ns-$n addr add $8 dev ws-$port; ip -n ns-$n -6 addr add fd00:$net::1/64 dev ws-$port; ip -n ns-$n link set ws-$port up; ip -n ns-$n link set lo up
+  { printf '[Interface]\nPrivateKey = %s\nAddress = %s\n' "$(cat keys/$n.c)" "$addr"; [ -z "$ei" ] || printf "$ei\n"
+    printf '\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nEndpoint = %s\nAllowedIPs = %s\n' "$(wg pubkey < keys/$n.s)" "$(cat keys/$n.p)" "$ip:$port" "$allowed"; [ -z "$ep" ] || printf "$ep\n"; } > configs/$n.conf
+}
+mk home   51820 8  "10.8.0.2/24, fd00:8::2/64" "DNS = 10.8.0.1, home.lan" "PersistentKeepalive = 25" "10.8.0.0/24, fd00:8::/64" 10.8.0.1/24
+mk office 51821 9  "10.9.0.2/24"  "" "PersistentKeepalive = 25" "10.9.0.0/24, 192.168.50.0/24" 10.9.0.1/24
+mk lab    51822 10 "10.10.0.2/24" "MTU = 1380" "" "10.10.0.0/24" 10.10.0.1/24
+mk full   51823 11 "10.11.0.2/32" "" "" "0.0.0.0/0, ::/0" 10.11.0.1/24
+mk milan  51824 12 "10.66.0.2/32" "" "PersistentKeepalive = 25" "10.66.1.0/24" 10.66.1.1/24
+mk rome   51825 13 "10.66.0.2/32" "" "PersistentKeepalive = 25" "10.66.2.0/24" 10.66.2.1/24
+mk hooks  51826 14 "10.14.0.2/24" 'PostUp = echo "%%i is up" >> /var/log/wg-hooks.log\nPreDown = echo "%%i goes down" >> /var/log/wg-hooks.log' "" "10.14.0.0/24" 10.14.0.1/24
+mk hand   51827 15 "10.15.0.2/24" "" "" "10.15.0.0/24" 10.15.0.1/24
+ip -n ns-milan route add 10.66.0.2 dev ws-51824; ip -n ns-rome route add 10.66.0.2 dev ws-51825
+echo "$ip" > /srv/ip

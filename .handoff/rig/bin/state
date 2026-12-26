@@ -1,0 +1,3 @@
+#!/bin/sh
+# Which tunnels are up, and whether systemd agrees.
+echo "up: $(wg show interfaces)"; echo "units: $(systemctl list-units --all --no-legend --plain 'wg-quick@*' | awk '{print $1"="$3"/"$4}' | sed 's/wg-quick@//; s/\.service//' | tr '\n' ' ')"

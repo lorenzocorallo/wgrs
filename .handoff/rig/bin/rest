@@ -1,0 +1,7 @@
+#!/bin/bash
+# rest SECONDS NAME...: wakeups and CPU per second, memory
+s=$1; shift
+snap() { for n; do for p in $(pgrep -x "$n"); do w=$(cat /proc/$p/task/*/status 2>/dev/null | awk '/ctxt/{t+=$2} END{print t}'); c=$(cat /proc/$p/task/*/schedstat 2>/dev/null | awk '{t+=$1} END{print t}'); echo "$n $p $w $c"; done; done; }
+snap "$@" > /tmp/r1; sleep $s; snap "$@" > /tmp/r2
+join -j1 <(awk '{print $1":"$2,$3,$4}' /tmp/r1 | sort) <(awk '{print $1":"$2,$3,$4}' /tmp/r2 | sort) | awk -v s=$s '{printf "%s switches/s=%.2f cpu=%.3f%%\n",$1,($4-$2)/s,($5-$3)/s/1e7}'
+for n; do for p in $(pgrep -x "$n"); do awk -v n=$n '/^Rss|^Pss:|^Private/{a[$1]+=$2} END{printf "%s rss=%.1fM pss=%.1fM private=%.1fM\n",n,a["Rss:"]/1024,a["Pss:"]/1024,(a["Private_Clean:"]+a["Private_Dirty:"])/1024}' /proc/$p/smaps_rollup; done; done

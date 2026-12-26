@@ -1,0 +1,5 @@
+#!/bin/sh
+# Hyprland on the real GPU, as a window of a headless sway that draws on the same GPU.
+export XDG_SESSION_TYPE=wayland WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=gles2 WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128
+export LD_PRELOAD=/usr/local/lib/xdg6.so
+exec sway --unsupported-gpu -c /home/tester/parent.config

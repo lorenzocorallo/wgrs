@@ -1,0 +1,10 @@
+#!/bin/bash
+# latency TUNNEL X Y : from the click to the interface being up or gone. Run as root.
+u() { systemd-run --quiet --pipe --wait --collect --user --machine=tester@.host -- "$@"; }
+t=$1; was=$(wg show interfaces | tr ' ' '\n' | grep -cx "$t")
+u wlinput move $2 $3
+exec 3< <(exec stdbuf -oL ip -o monitor link | while read -r l; do echo "$EPOCHREALTIME $l"; done)
+sleep 0.2; export XDG_RUNTIME_DIR=/run/user/1000
+a=$EPOCHREALTIME; python3 -c 'import socket;s=socket.socket(socket.AF_UNIX);s.connect("/run/user/1000/wlinput.sock");s.sendall(b"click");s.shutdown(1);s.recv(9)'
+while read -t 5 -r time line <&3; do case "$line" in *Deleted*" $t:"*) [ $was = 1 ] && break;; *" $t:"*LOWER_UP*) [ $was = 0 ] && break;; esac; done
+echo "$t $([ $was = 1 ] && echo off || echo on): $(echo "($time - $a)*1000/1" | bc) ms"; pkill -f 'ip -o monitor link'

@@ -1,0 +1,3 @@
+{ "layer": "top", "position": "top", "height": 28, "spacing": 8,
+  "modules-left": ["sway/workspaces", "sway/window"], "modules-right": ["tray", "clock"],
+  "tray": { "icon-size": 18, "spacing": 8 }, "clock": { "format": "{:%H:%M:%S}", "interval": 1 } }

@@ -1,0 +1,11 @@
+FROM wgrs-testbed:latest
+# As a user's desktop: bar, polkit agent, file manager, notifications. Tools for the test: a virtual
+# pointer and keyboard (pywayland), strace, tcpdump.
+RUN pacman -Syu --noconfirm --needed \
+      polkit-gnome hyprpolkitagent hyprland thunar mako foot xdg-utils libnotify \
+      gsettings-desktop-schemas dconf adwaita-icon-theme adwaita-fonts wl-clipboard \
+      strace tcpdump age zip unzip socat bc \
+      python-pywayland python-xkbcommon python-pillow python-numpy wayland-protocols wlr-protocols \
+      xdg-desktop-portal-hyprland \
+ && pacman -Scc --noconfirm
+RUN setcap -r /usr/bin/sway; setcap -r /usr/bin/Hyprland; true

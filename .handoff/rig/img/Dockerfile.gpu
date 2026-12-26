@@ -1,0 +1,4 @@
+FROM wgrs-accept-desktop:latest
+COPY nv/ /nv/
+RUN pacman -Sy --noconfirm egl-wayland egl-wayland2 egl-gbm egl-x11 && pacman -U --noconfirm /nv/*.zst && rm -r /nv && pacman -Scc --noconfirm
+RUN usermod -aG render,video tester; pacman -S --noconfirm kitty xdg-desktop-portal-hyprland || true

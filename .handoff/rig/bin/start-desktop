@@ -1,0 +1,5 @@
+#!/bin/sh
+# What a display manager starts in the session of the user.
+export XDG_CURRENT_DESKTOP=sway XDG_SESSION_TYPE=wayland WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1
+export WLR_RENDERER=${WLR_RENDERER:-pixman} XCURSOR_THEME=Adwaita XCURSOR_SIZE=24
+exec sway

@@ -1,0 +1,117 @@
+#!/usr/bin/python3
+"""A mouse and a keyboard for a headless compositor. `wlinput serve` keeps them plugged in, `wlinput CMD...`
+sends commands: move X Y, click X Y, rclick X Y, dclick X Y, down, up, drag X1 Y1 X2 Y2, scroll N, key ctrl+s,
+type TEXT, sleep SECONDS. Several commands are separated by a lone comma."""
+import os, socket, subprocess, sys, time
+RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+SOCK = RUN + "/wlinput.sock"
+
+def send(args):
+    s = socket.socket(socket.AF_UNIX); s.connect(SOCK)
+    s.sendall("\0".join(args).encode()); s.shutdown(socket.SHUT_WR)
+    answer = s.makefile().read()
+    if answer != "ok": sys.exit("wlinput: " + answer)
+
+def serve():
+    gen = RUN + "/wlproto"
+    x = "/usr/share/"
+    # pywayland wants its own package for what the protocols refer to
+    os.makedirs(gen, exist_ok=True)
+    subprocess.run([sys.executable, "-m", "pywayland.scanner", "-o", gen, "-i", x + "wayland/wayland.xml",
+                    x + "wlr-protocols/unstable/wlr-virtual-pointer-unstable-v1.xml",
+                    "/usr/local/share/virtual-keyboard-unstable-v1.xml"], check=True)
+    open(gen + "/__init__.py", "w").close(); sys.path.insert(0, RUN)
+    from pywayland.client import Display
+    from xkbcommon import xkb
+    from wlproto.wayland import WlSeat, WlOutput
+    from wlproto.wlr_virtual_pointer_unstable_v1 import ZwlrVirtualPointerManagerV1
+    from wlproto.virtual_keyboard_unstable_v1 import ZwpVirtualKeyboardManagerV1
+    d = Display(); d.connect()
+    reg = d.get_registry(); found = {}; size = [1280, 800]
+    def on_global(r, name, iface, version):
+        if iface == "wl_seat": found["seat"] = r.bind(name, WlSeat, 1)
+        if iface == "wl_output" and "out" not in found:
+            o = found["out"] = r.bind(name, WlOutput, 2)
+            o.dispatcher["mode"] = lambda o, f, w, h, rr: size.__setitem__(slice(None), [w, h])
+        if iface == "zwlr_virtual_pointer_manager_v1": found["pm"] = r.bind(name, ZwlrVirtualPointerManagerV1, 1)
+        if iface == "zwp_virtual_keyboard_manager_v1": found["km"] = r.bind(name, ZwpVirtualKeyboardManagerV1, 1)
+    reg.dispatcher["global"] = on_global
+    d.roundtrip(); d.roundtrip()
+    ptr = found["pm"].create_virtual_pointer(found["seat"])
+    kbd = found["km"].create_virtual_keyboard(found["seat"])
+    ctx = xkb.Context(); keymap = ctx.keymap_new_from_names(layout="us")
+    text = keymap.get_as_string().encode() + b"\0"
+    fd = os.memfd_create("keymap"); os.write(fd, text); os.lseek(fd, 0, 0)
+    kbd.keymap(1, fd, len(text)); d.roundtrip()
+    syms = {}
+    for code in keymap:
+        for level in range(min(2, keymap.num_levels_for_key(code, 0) if keymap.num_layouts_for_key(code) else 0)):
+            for s in keymap.key_get_syms_by_level(code, 0, level): syms.setdefault(s, (code, level))
+    MODS = {"shift": (1, "Shift_L"), "ctrl": (4, "Control_L"), "alt": (8, "Alt_L"), "super": (64, "Super_L")}
+    now = lambda: int(time.monotonic() * 1000) & 0xffffffff
+    def flush(pause=0.012): d.flush(); time.sleep(pause)
+    def press(sym, mods=()):
+        code, level = syms[sym]
+        mods = list(mods) + (["shift"] if level == 1 and "shift" not in mods else [])
+        mask = 0
+        for m in mods:
+            mask |= MODS[m][0]; kbd.key(now(), syms[xkb.keysym_from_name(MODS[m][1])][0] - 8, 1); kbd.modifiers(mask, 0, 0, 0); flush()
+        kbd.key(now(), code - 8, 1); flush(); kbd.key(now(), code - 8, 0); flush()
+        for m in reversed(mods):
+            mask &= ~MODS[m][0]; kbd.key(now(), syms[xkb.keysym_from_name(MODS[m][1])][0] - 8, 0); kbd.modifiers(mask, 0, 0, 0); flush()
+    pos = [0, 0]
+    def move(x, y): pos[:] = [x, y]; ptr.motion_absolute(now(), int(x), int(y), size[0], size[1]); ptr.frame(); flush(0.03)
+    def button(b, state): ptr.button(now(), b, state); ptr.frame(); flush(0.04)
+    def click(b=0x110): button(b, 1); button(b, 0)
+    NAMES = {"enter": "Return", "esc": "Escape", "space": "space", "tab": "Tab", "up": "Up", "down": "Down", "left": "Left", "right": "Right",
+             "del": "Delete", "delete": "Delete", "backspace": "BackSpace", "home": "Home", "end": "End", "pageup": "Prior", "pagedown": "Next", "comma": "comma"}
+    def run(c):
+        op, a = c[0], c[1:]
+        if op == "move": move(float(a[0]), float(a[1]))
+        elif op in ("click", "rclick", "dclick", "mclick", "tclick"):
+            if a: move(float(a[0]), float(a[1])); time.sleep(0.05)
+            b = {"rclick": 0x111, "mclick": 0x112}.get(op, 0x110)
+            for _ in range({"dclick": 2, "tclick": 3}.get(op, 1)): click(b)
+        elif op == "ctrlclick" or op == "shiftclick":
+            m = "ctrl" if op[0] == "c" else "shift"; code = syms[xkb.keysym_from_name(MODS[m][1])][0] - 8
+            move(float(a[0]), float(a[1])); kbd.key(now(), code, 1); kbd.modifiers(MODS[m][0], 0, 0, 0); flush(0.05); click()
+            kbd.key(now(), code, 0); kbd.modifiers(0, 0, 0, 0); flush()
+        elif op == "down": button(0x110, 1)
+        elif op == "up": button(0x110, 0)
+        elif op == "drag":
+            x1, y1, x2, y2 = map(float, a[:4]); hold = float(a[4]) if len(a) > 4 else 0.3
+            move(x1, y1); button(0x110, 1); time.sleep(0.15)
+            for i in range(1, 31): move(x1 + (x2 - x1) * i / 30, y1 + (y2 - y1) * i / 30)
+            time.sleep(hold); button(0x110, 0)
+        elif op == "scroll":
+            n = int(a[0])
+            for _ in range(abs(n)):
+                ptr.axis_source(0); ptr.axis_discrete(now(), 0, 15.0 if n > 0 else -15.0, 1 if n > 0 else -1); ptr.frame(); flush(0.03)
+        elif op == "hold":   # hold KEY SECONDS
+            code = syms[xkb.keysym_from_name(NAMES.get(a[0], a[0]))][0] - 8; kbd.key(now(), code, 1); flush(); time.sleep(float(a[1])); kbd.key(now(), code, 0); flush()
+        elif op == "key":
+            for combo in a:
+                *mods, k = combo.split("+") if combo != "+" else ["+"]
+                press(xkb.keysym_from_name(NAMES.get(k, k)) if len(NAMES.get(k, k)) > 1 else xkb.utf32_to_keysym(ord(k)) if hasattr(xkb, "utf32_to_keysym") else ord(k), mods)
+        elif op == "type":
+            for ch in " ".join(a):
+                press(xkb.keysym_from_name("Return") if ch == "\n" else xkb.keysym_from_name("Tab") if ch == "\t" else ord(ch))
+        elif op == "sleep": time.sleep(float(a[0]))
+        else: raise ValueError("unknown " + op)
+        d.roundtrip()
+    if os.path.exists(SOCK): os.unlink(SOCK)
+    s = socket.socket(socket.AF_UNIX); s.bind(SOCK); s.listen()
+    print("ready", size, flush=True)
+    while True:
+        c, _ = s.accept(); words = c.makefile().read().split("\0")
+        try:
+            one = []
+            for w in words + [","]:
+                if w == ",":
+                    if one: run(one)
+                    one = []
+                else: one.append(w)
+            c.sendall(b"ok")
+        except Exception as e: c.sendall(repr(e).encode())
+        c.close()
+serve() if sys.argv[1:] == ["serve"] else send(sys.argv[1:])

@@ -1,0 +1,47 @@
+#!/bin/bash
+# Machines for the acceptance test. M=old|new selects one.  (derived from testbed/testbed)
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+name=wgrs-accept-${M:-old}
+as() { local u=$1; shift; docker exec -i "$name" systemd-run --quiet --pipe --wait --collect --expand-environment=no --user --machine="$u@.host" -- "$@"; }
+login() {
+  docker exec "$name" systemd-run --quiet --unit=seat-session --collect -p PAMName=login -p User=${U:-tester} -p WorkingDirectory=/home/${U:-tester} \
+    -p Environment="XDG_SEAT=seat0 XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user" -p KillMode=control-group ${LOGIN_ENV:+-E "$LOGIN_ENV"} /usr/local/bin/${DESKTOP:-start-desktop}
+}
+case $1 in
+  up)
+    docker rm -f "$name" >/dev/null 2>&1 || true
+    docker run -d --name "$name" --hostname "$name" --cgroupns=private --security-opt writable-cgroups=true --security-opt seccomp=unconfined \
+      --cap-add SYS_ADMIN --cap-add NET_ADMIN ${CAPS:-} --tmpfs /run --tmpfs /tmp \
+      --sysctl net.ipv4.conf.all.src_valid_mark=1 --sysctl net.ipv6.conf.all.disable_ipv6=0 ${EXTRA:-} "${IMAGE:-wgrs-accept-desktop}" >/dev/null
+    $0 setup ;;
+  setup)
+    docker exec "$name" sh -c 'until systemctl is-system-running --wait 2>&1 | grep -qE "running|degraded"; do sleep 0.2; done'
+    docker exec "$name" sh -c 'cp /etc/resolv.conf /tmp/uplink && resolvconf -a eth0 < /tmp/uplink 2>/dev/null; resolvconf -u'
+    docker cp -q "$here/bin/wlinput" "$name:/usr/local/bin/wlinput"; docker cp -q "$here/bin/start-desktop" "$name:/usr/local/bin/start-desktop"
+    docker cp -q "$here/etc/virtual-keyboard-unstable-v1.xml" "$name:/usr/local/share/"
+    for u in tester guest; do
+      docker exec "$name" install -d -o $u -g $u /home/$u/.config{,/sway,/waybar,/systemd,/systemd/user} /home/$u/Downloads
+      docker cp -q "$here/etc/sway.config" "$name:/home/$u/.config/sway/config"; docker cp -q "$here/etc/waybar.jsonc" "$name:/home/$u/.config/waybar/config.jsonc"
+      docker cp -q "$here/etc/sway-session.target" "$name:/home/$u/.config/systemd/user/"
+      docker exec "$name" sh -c "echo 'exec /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1' > /home/$u/.config/sway/agent; chown -R $u: /home/$u"
+    done
+    docker exec "$name" chown root: /usr/local/bin/wlinput /usr/local/bin/start-desktop
+    docker exec "$name" loginctl enable-linger guest ;;
+  login) login; u=$(docker exec "$name" id -u ${U:-tester})
+    docker exec "$name" sh -c "until systemctl is-active user@$u >/dev/null && ls /run/user/$u/sway-ipc* >/dev/null 2>&1; do sleep 0.1; done"
+    sleep 1; docker exec "$name" systemctl --user -M ${U:-tester}@ start --no-block graphical-session-pre.target 2>/dev/null || true
+    docker exec -i "$name" systemd-run --quiet --collect --user --machine="${U:-tester}@.host" --unit=wlinput -E WAYLAND_DISPLAY=wayland-1 /usr/local/bin/wlinput serve
+    docker exec "$name" timeout 20 sh -c "until [ -S /run/user/$u/wlinput.sock ]; do sleep 0.1; done" ;;
+  logout) docker exec "$name" systemctl --user -M ${U:-tester}@ stop wlinput 2>/dev/null || true; docker exec "$name" systemctl stop seat-session ;;
+  down) docker rm -f "$name" >/dev/null ;;
+  root) shift; docker exec -i "$name" "$@" ;;
+  user) shift; as tester "$@" ;;
+  guest) shift; as guest "$@" ;;
+  sh) shift; as ${U:-tester} sh -c "$*" ;;
+  i) shift; as ${U:-tester} wlinput "$@" ;;
+  shot) as ${U:-tester} grim ${G:+-g "$G"} - > "$here/shots/$2.png" ;;
+  prompts) docker exec "$name" sh -c 'grep -c member=BeginAuthentication /root/prompts.log; grep -A4 member=BeginAuthentication /root/prompts.log | grep string | head -${N:-40}' || true ;;
+  clip) docker exec -i "$name" sh -c "cat > /home/tester/.clip; chown tester: /home/tester/.clip"; docker exec "$name" systemd-run --quiet --collect --user --machine=tester@.host -E WAYLAND_DISPLAY=${WD:-wayland-1} sh -c 'exec wl-copy --foreground < /home/tester/.clip'; sleep 0.3 ;;
+  cp) docker cp -q "$2" "$name:$3" ;;
+esac

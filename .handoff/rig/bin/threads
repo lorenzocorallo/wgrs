@@ -1,0 +1,4 @@
+#!/bin/bash
+# threads SECONDS NAME: context switches per second of each thread, voluntary and not
+p=$(pgrep -x "$2"); s() { for t in /proc/$p/task/*; do echo "${t##*/}:$(tr ' ' _ < $t/comm) $(awk '/ctxt/{printf "%s ",$2}' $t/status)"; done | sort; }
+s > /tmp/t1; sleep $1; s > /tmp/t2; join /tmp/t1 /tmp/t2 | awk -v s=$1 '{v=($4-$2)/s; n=($5-$3)/s; if (v+n>0.05) printf "%-28s %.1f %.1f\n",$1,v,n}' | sort -k2 -rn

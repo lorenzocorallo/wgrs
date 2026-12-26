@@ -1,0 +1,37 @@
+#!/bin/bash
+# The machine for the window tests: sway without a screen, and a mouse and a keyboard that stay.
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); name=wgrs-window
+as() { docker exec -i "$name" systemd-run --quiet --pipe --wait --collect --expand-environment=no --user --machine=tester@.host -- "$@"; }
+case $1 in
+  up)
+    docker rm -f "$name" >/dev/null 2>&1 || true
+    docker run -d --name "$name" --hostname "$name" --cgroupns=private --security-opt writable-cgroups=true --security-opt seccomp=unconfined \
+      --cap-add SYS_ADMIN --cap-add NET_ADMIN --tmpfs /run --tmpfs /tmp \
+      --sysctl net.ipv4.conf.all.src_valid_mark=1 --sysctl net.ipv6.conf.all.disable_ipv6=0 ${EXTRA:-} "${IMAGE:-wgrs-window-desktop}" >/dev/null
+    docker exec "$name" sh -c 'until systemctl is-system-running --wait 2>&1 | grep -qE "running|degraded"; do sleep 0.2; done'
+    docker cp -q "$here/bin/wlinput" "$name:/usr/local/bin/wlinput"; docker cp -q "$here/bin/start-desktop" "$name:/usr/local/bin/start-desktop"
+    docker cp -q "$here/etc/virtual-keyboard-unstable-v1.xml" "$name:/usr/local/share/"
+    docker exec "$name" install -d -o tester -g tester /home/tester/.config{,/sway,/systemd,/systemd/user} /home/tester/Downloads
+    docker cp -q "$here/etc/sway.config" "$name:/home/tester/.config/sway/config"
+    docker cp -q "$here/etc/sway-session.target" "$name:/home/tester/.config/systemd/user/"
+    docker exec "$name" sh -c "chown -R tester: /home/tester; chown root: /usr/local/bin/*"
+    docker exec "$name" systemd-run --quiet --unit=seat-session --collect -p PAMName=login -p User=tester -p WorkingDirectory=/home/tester \
+      -p Environment="XDG_SEAT=seat0 XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user" -p KillMode=control-group /usr/local/bin/${DESKTOP:-start-desktop}
+    docker exec "$name" timeout 30 sh -c "until systemctl is-active user@1000 >/dev/null && ls /run/user/1000/sway-ipc* >/dev/null 2>&1; do sleep 0.1; done"
+    sleep 1
+    docker exec "$name" systemctl --user -M tester@ start --no-block graphical-session-pre.target 2>/dev/null || true
+    as systemd-run --quiet --collect --user --unit=wlinput -E WAYLAND_DISPLAY=${WD:-wayland-1} /usr/local/bin/wlinput serve
+    docker exec "$name" timeout 20 sh -c "until [ -S /run/user/1000/wlinput.sock ]; do sleep 0.1; done" ;;
+  root) shift; docker exec -i "$name" "$@" ;;
+  user) shift; as "$@" ;;
+  sh) shift; as sh -c "$*" ;;
+  i) shift; as wlinput "$@" ;;
+  shot) as grim ${G:+-g "$G"} - > "$here/shots/$2.png" ;;
+  cp) docker cp -q "$2" "$name:$3" ;;
+  # wgrs with the stand-in: demo BUILD SCENARIO [ARGS]
+  demo) b=$2; s=$3; shift 3
+    docker exec "$name" sh -c 'systemctl --user -M tester@ stop demo 2>/dev/null; true'
+    as systemd-run --quiet --collect --user --unit=demo ${ENVS:-} /opt/demo-daemon --scenario $s /opt/$b/wgrs "$@"
+    sleep ${WAIT:-1.5} ;;
+esac

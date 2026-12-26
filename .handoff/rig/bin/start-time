@@ -1,0 +1,12 @@
+#!/usr/bin/python3
+"""Milliseconds from starting wgrs until Hyprland shows its window (openwindow: the first frame is there)."""
+import glob, os, socket, subprocess, sys, time
+sig = sorted(os.listdir("/run/user/1000/hypr"))[-1]
+os.environ.update(HYPRLAND_INSTANCE_SIGNATURE=sig, WAYLAND_DISPLAY="wayland-2")
+for i in range(int(sys.argv[1])):
+    s = socket.socket(socket.AF_UNIX); s.connect(f"/run/user/1000/hypr/{sig}/.socket2.sock")
+    t = time.monotonic(); p = subprocess.Popen(sys.argv[3:] or ["wgrs"], stderr=subprocess.DEVNULL); buf = b""
+    while b"openwindow>>" not in buf: buf += s.recv(4096)
+    ms = (time.monotonic() - t) * 1000; time.sleep(1.5)
+    p.terminate(); p.wait(); s.close(); print(f"{ms:.0f}", end=" ", flush=True); time.sleep(float(sys.argv[2]))
+print()

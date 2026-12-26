@@ -11,6 +11,10 @@ use zbus::zvariant::Type;
 pub const SERVICE: &str = "io.github.lorenzocorallo.Wgrs1";
 pub const PATH: &str = "/io/github/lorenzocorallo/Wgrs1";
 
+/// Ends the message about a tunnel that did not connect because the system is not ready for its `DNS` setting.
+/// The window then offers its instructions.
+pub const SET_UP_DNS: &str = "set up DNS for tunnels";
+
 /// polkit actions, from harmless to dangerous.
 pub mod actions {
     /// List tunnels and read traffic counters. No secrets.

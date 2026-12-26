@@ -6,6 +6,7 @@ use crate::{
     backend::Failure,
     cli::Request,
     details::{Details, DetailsEvent},
+    dns::DnsPage,
     editor::{Editor, EditorEvent, Stored},
     export::Exporter,
     format, frame,
@@ -71,6 +72,7 @@ enum Page {
     Export(Entity<Exporter>),
     Settings(Entity<SettingsPage>),
     Setup(Entity<Setup>),
+    Dns(Entity<DnsPage>),
 }
 
 impl Page {
@@ -84,6 +86,7 @@ impl Page {
             Self::Export(page) => page.clone().into(),
             Self::Settings(page) => page.clone().into(),
             Self::Setup(page) => page.clone().into(),
+            Self::Dns(page) => page.clone().into(),
         }
     }
 
@@ -93,6 +96,7 @@ impl Page {
             Self::Export(page) => page.update(cx, |page, cx| page.enter(window, cx)),
             Self::Settings(page) => page.update(cx, |page, cx| page.enter(window, cx)),
             Self::Setup(page) => page.update(cx, |page, cx| page.enter(window, cx)),
+            Self::Dns(page) => page.update(cx, |page, cx| page.enter(window, cx)),
         }
     }
 
@@ -100,7 +104,7 @@ impl Page {
         let inputs = match self {
             Self::Import(page) => page.read(cx).inputs().to_vec(),
             Self::Export(page) => page.read(cx).inputs().to_vec(),
-            Self::Settings(_) | Self::Setup(_) => Vec::new(),
+            Self::Settings(_) | Self::Setup(_) | Self::Dns(_) => Vec::new(),
         };
         inputs.iter().for_each(|input| revive(input, window, cx));
     }
@@ -174,6 +178,7 @@ impl Shell {
             cx.subscribe_in(&list, window, Self::on_list),
             cx.subscribe_in(&details, window, |this, _, event, window, cx| match event {
                 DetailsEvent::Edit => this.edit(window, cx),
+                DetailsEvent::Dns => this.open_dns(window, cx),
             }),
         ];
         // Messages are outside of this view, so only the application hears a key while one has the focus.
@@ -298,7 +303,7 @@ impl Shell {
             || self.pages.iter().any(|(page, _)| match page {
                 Page::Import(importer) => importer.read(cx).is_busy(),
                 Page::Export(exporter) => exporter.read(cx).is_busy(),
-                Page::Settings(_) | Page::Setup(_) => false,
+                Page::Settings(_) | Page::Setup(_) | Page::Dns(_) => false,
             })
     }
 
@@ -886,6 +891,7 @@ impl Shell {
             PageEvent::Close => self.close_page(window, cx),
             PageEvent::Quit => self.quit(window, cx),
             PageEvent::Import => self.import(Vec::new(), window, cx),
+            PageEvent::Dns => self.open_dns(window, cx),
             PageEvent::Imported { names, refused, done } => {
                 // Whoever imports a tunnel wants to see it.
                 self.unhide(names, cx);
@@ -987,6 +993,11 @@ impl Shell {
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = cx.new(|cx| SettingsPage::new(self.store.clone(), self.preferences.clone(), cx));
         self.open_page(&settings, Page::Settings(settings.clone()), window, cx);
+    }
+
+    fn open_dns(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dns = cx.new(|cx| DnsPage::new(self.store.clone(), window, cx));
+        self.open_page(&dns, Page::Dns(dns.clone()), window, cx);
     }
 
     fn start_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {

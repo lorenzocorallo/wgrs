@@ -4,6 +4,7 @@ use crate::store::hex;
 use futures_lite::{StreamExt as _, future, stream};
 use serde::Serialize;
 use std::{collections::BTreeSet, fs, process::Command, time::Duration};
+use wgrs_common::dbus::SET_UP_DNS;
 use wgrs_core::{TunnelName, config::Cidr};
 use zbus::{
     Connection, MatchRule, MessageStream,
@@ -247,7 +248,7 @@ fn summarize(log: &str) -> String {
     // openresolv advises `resolvconf -u`. That would switch to the DNS servers of the tunnel, which it
     // remembers although the tunnel is down.
     if log.contains("resolvconf: signature mismatch") {
-        return "another program manages /etc/resolv.conf; see \"Troubleshooting\" in the documentation of wgrs".into();
+        return format!("another program manages /etc/resolv.conf; {SET_UP_DNS}");
     }
     let mut lines: Vec<String> = Vec::new();
     let mut command = "";
@@ -276,11 +277,12 @@ fn summarize(log: &str) -> String {
                 )
             })
         } else if line.ends_with("resolvconf: command not found") {
-            Some(
-                "tunnels with a DNS setting need the program resolvconf; \
-                 install systemd-resolvconf or openresolv"
-                    .into(),
-            )
+            Some(format!("the program resolvconf is missing; {SET_UP_DNS}"))
+        } else if line.starts_with("Failed to connect to service /run/systemd/resolve/")
+            || line.contains("dbus-org.freedesktop.resolve1.service not found")
+        {
+            // From the resolvconf of systemd, in newer and older versions.
+            Some(format!("the service systemd-resolved is not running; {SET_UP_DNS}"))
         } else if line == "RTNETLINK answers: No such file or directory"
             && ["[#] ip -4 rule delete table ", "[#] ip -6 rule delete table "]
                 .iter()
@@ -361,7 +363,7 @@ mod tests {
             summarize(
                 "[#] resolvconf -a b -m 0 -x\n/usr/bin/wg-quick: line 32: resolvconf: command not found\n"
             ),
-            "tunnels with a DNS setting need the program resolvconf; install systemd-resolvconf or openresolv"
+            "the program resolvconf is missing; set up DNS for tunnels"
         );
     }
 

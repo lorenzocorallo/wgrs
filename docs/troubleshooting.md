@@ -19,6 +19,9 @@ reached: compare the keys on both sides, the address and the port. If there is a
 
 ## A tunnel with a `DNS` setting does not connect
 
+Open **Settings**, then **DNS for tunnels**. wgrs looks at your system and shows the commands that are missing. The rest
+of this section explains them.
+
 Such a tunnel needs the program `resolvconf`. Ubuntu, Debian and Fedora install it together with wgrs. On Arch Linux you
 choose between two.
 

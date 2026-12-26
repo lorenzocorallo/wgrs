@@ -36,6 +36,8 @@ pub enum PageEvent {
     Quit,
     /// The user wants to choose files to import.
     Import,
+    /// The user wants to know how to set up DNS.
+    Dns,
     /// These tunnels were stored. If that was all, the page is `done`.
     Imported {
         names: Vec<SharedString>,

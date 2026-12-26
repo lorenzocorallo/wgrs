@@ -243,6 +243,17 @@ impl Render for SettingsPage {
                     .child(theme_choice(&self.preferences, cx)),
             )
             .child(tray_choice(&self.preferences, cx))
+            .child(setting(
+                "DNS for tunnels",
+                "What this computer needs for tunnels with a DNS setting.",
+                Button::new("dns")
+                    .small()
+                    .label("Check…")
+                    .accessibility_label("Check DNS for tunnels")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PageEvent::Dns)))
+                    .into_any_element(),
+                cx,
+            ))
             .children(self.hidden(cx))
             .child(div().text_xs().text_color(cx.theme().muted_foreground).child(version));
         form("Settings", content, None, &self.scroll, window, cx).track_focus(&self.focus)

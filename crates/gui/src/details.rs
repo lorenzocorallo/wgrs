@@ -43,7 +43,7 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
-use wgrs_common::dbus::{PeerInfo, PeerStats, TunnelStats};
+use wgrs_common::dbus::{PeerInfo, PeerStats, SET_UP_DNS, TunnelStats};
 
 /// Longer lines would be hard to follow from label to value. In a larger window the column is in the middle.
 const MAX_WIDTH: Pixels = px(944.);
@@ -69,6 +69,8 @@ const MAX_RANGES: usize = 48;
 
 pub enum DetailsEvent {
     Edit,
+    /// The user wants to know how to set up DNS.
+    Dns,
 }
 
 /// What there is room for in the rows of peers. The numbers matter more than what a click shows as well.
@@ -519,7 +521,7 @@ impl Details {
         div().px(margin(window)).w_full().child(item).into_any_element()
     }
 
-    fn banners(&self, only: &Shown, cx: &App) -> Vec<Div> {
+    fn banners(&self, only: &Shown, cx: &Context<Self>) -> Vec<Div> {
         let problem = &only.tunnel.info.problem;
         let problem =
             (!problem.is_empty()).then(|| banner(Tone::Warning, wgrs_common::sentence(problem), None, cx));
@@ -532,10 +534,18 @@ impl Details {
             banner(Tone::Neutral, "Reconnect to apply the changes.", Some(reconnect.into_any_element()), cx)
         });
         let failure = only.failure.clone().map(|failure| {
+            let set_up = failure.contains(SET_UP_DNS).then(|| {
+                Button::new("dns")
+                    .small()
+                    .label("Show how")
+                    .accessibility_label("Show how to set up DNS")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DetailsEvent::Dns)))
+                    .into_any_element()
+            });
             let text = v_flex()
                 .child(div().font_medium().child("Could not connect"))
                 .child(div().text_color(cx.theme().sidebar_foreground).child(failure));
-            banner(Tone::Error, text, None, cx)
+            banner(Tone::Error, text, set_up, cx)
         });
         let traffic = self.traffic_failure.as_ref().map(|failure| {
             banner(Tone::Error, format!("Cannot read the counters. {}", failure.message()), None, cx)

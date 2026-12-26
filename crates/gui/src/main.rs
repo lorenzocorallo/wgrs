@@ -6,6 +6,7 @@ mod cli;
 mod commands;
 mod config_text;
 mod details;
+mod dns;
 mod drivers;
 mod editor;
 mod export;

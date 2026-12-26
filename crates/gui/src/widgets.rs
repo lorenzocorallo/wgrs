@@ -197,11 +197,24 @@ pub struct Copy {
     value: SharedString,
     shown: AnyElement,
     tab_index: isize,
+    has_icon: bool,
 }
 
 impl Copy {
     pub fn new(id: impl Into<ElementId>, value: impl Into<SharedString>, shown: impl IntoElement) -> Self {
-        Self { id: id.into(), value: value.into(), shown: shown.into_any_element(), tab_index: 0 }
+        Self {
+            id: id.into(),
+            value: value.into(),
+            shown: shown.into_any_element(),
+            tab_index: 0,
+            has_icon: false,
+        }
+    }
+
+    /// Shows what it is for without the mouse over it, on the right.
+    pub fn with_icon(mut self) -> Self {
+        self.has_icon = true;
+        self
     }
 
     pub fn tab_index(mut self, tab_index: isize) -> Self {
@@ -212,7 +225,7 @@ impl Copy {
 
 impl RenderOnce for Copy {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { id, value, shown, tab_index } = self;
+        let Self { id, value, shown, tab_index, has_icon } = self;
         // The number of the last click, while its check mark is on the screen.
         let copied = window.use_keyed_state(id.clone(), cx, |_, _| (0_usize, false));
         let (count, is_copied) = *copied.read(cx);
@@ -245,12 +258,14 @@ impl RenderOnce for Copy {
             .focus_visible(move |row| row.bg(hover).border_color(ring))
             .border_1()
             .border_color(transparent_black())
-            .child(div().min_w_0().child(shown))
+            .child(div().min_w_0().when(has_icon, |shown| shown.flex_1()).child(shown))
             .child(
                 div()
                     .flex_none()
                     .size(px(14.))
-                    .when(!is_copied, |icon| icon.invisible().group_hover(group, |icon| icon.visible()))
+                    .when(!is_copied && !has_icon, |icon| {
+                        icon.invisible().group_hover(group, |icon| icon.visible())
+                    })
                     .child(icon),
             )
             .on_click(move |_, _, cx| {

@@ -397,6 +397,19 @@ is 'a broken file is listed' "line 2: a key is 32 bytes encoded as 44 base64 cha
 has 'it can be tried, and the error does not repeat the key' '*Key is not the correct length or format*' "$(connect badkey)"
 is '(really not)' 0 "$(connect badkey | grep -cF "${key:0:30}" || true)"
 
+# Somebody else wrote /etc/resolv.conf. The advice of openresolv would break DNS.
+# Older versions of openresolv overwrite the file.
+if grep -qs 'signature mismatch' /usr/lib/resolvconf/libc; then
+  cp /etc/resolv.conf "$work/resolv.conf"
+  echo 'nameserver 192.0.2.1' >/etc/resolv.conf
+  save tester dns "$(config 10.7.0.1/24 10.7.0.0/24 'DNS = 192.0.2.2')" >/dev/null
+  has 'a foreign resolv.conf is explained' 'another program manages /etc/resolv.conf*' "$(connect dns)"
+  no 'no interface is left' up dns
+  call tester DeleteTunnels as 1 dns >/dev/null
+  resolvconf -f -d dns 2>/dev/null || true
+  cat "$work/resolv.conf" >/etc/resolv.conf
+fi
+
 # A name server that does not answer: wg retries forever.
 cp /etc/resolv.conf "$work/resolv.conf"
 printf 'nameserver 192.0.2.1\noptions timeout:1 attempts:1\n' >/etc/resolv.conf

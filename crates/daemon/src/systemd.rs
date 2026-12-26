@@ -244,6 +244,11 @@ pub async fn log(run: &[u8]) -> String {
 fn summarize(log: &str) -> String {
     const MAX_LINES: usize = 3;
     const MAX_CHARS: usize = 200;
+    // openresolv advises `resolvconf -u`. That would switch to the DNS servers of the tunnel, which it
+    // remembers although the tunnel is down.
+    if log.contains("resolvconf: signature mismatch") {
+        return "another program manages /etc/resolv.conf; see \"Troubleshooting\" in the documentation of wgrs".into();
+    }
     let mut lines: Vec<String> = Vec::new();
     let mut command = "";
     // `wg` says this after the actual reason.

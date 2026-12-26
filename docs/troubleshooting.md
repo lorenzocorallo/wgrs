@@ -31,12 +31,14 @@ sudo ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
 sudo systemctl restart NetworkManager   # if you use it
 ```
 
-**With openresolv**, if you do not want systemd-resolved. NetworkManager has to use it, too, or it reports a "signature
-mismatch":
+**With openresolv**, if you do not want systemd-resolved. NetworkManager has to use it, too, or another program manages
+`/etc/resolv.conf` and the tunnel does not connect. If a tunnel already failed because of that, put its name in place of
+`home`. Without that command, the last one switches to the DNS servers of the tunnel, although it is down:
 
 ```sh
 sudo pacman -S openresolv
 printf '[main]\nrc-manager=resolvconf\n' | sudo tee /etc/NetworkManager/conf.d/resolvconf.conf
+sudo resolvconf -f -d home   # may report a "signature mismatch" once more
 sudo systemctl restart NetworkManager
 sudo resolvconf -u
 ```
